@@ -1,5 +1,9 @@
 # wgdash
 
+[![CI](https://github.com/9zigen/wireguard-vps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/9zigen/wireguard-vps/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/9zigen/wireguard-vps?sort=semver)](https://github.com/9zigen/wireguard-vps/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/9zigen/wireguard-vps)](go.mod)
+
 A self-hosted WireGuard server for a VPS, with a web dashboard and flexible routing between networks. It ships as **one static Go binary** with the React dashboard embedded.
 
 ![Peers](docs/peers.png)
