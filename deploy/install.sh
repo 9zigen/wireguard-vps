@@ -9,6 +9,9 @@
 # Options:
 #   --endpoint HOST   public hostname/IP clients connect to (first install; kept on updates)
 #   --bind ADDR       dashboard listen address for a first install (default 127.0.0.1:8080)
+#   --https MODE      built-in HTTPS for a first install: "auto" (Let's Encrypt; needs a hostname
+#                     endpoint and port 443 open; using it accepts the Let's Encrypt terms) or
+#                     "self" (self-signed certificate)
 #   --version TAG     install this release (e.g. v0.2.0) instead of the latest
 #   --download        download the release even when a binary sits next to this script
 #   --uninstall       stop wgdash and remove it; add --purge to also delete its state and keys
@@ -23,7 +26,7 @@ UNIT_DST=/etc/systemd/system/wgdash.service
 STATE_DIR=/var/lib/wgdash
 ENV_FILE=/etc/default/wgdash
 
-ENDPOINT="" BIND="" VERSION="" DOWNLOAD=0 UNINSTALL=0 PURGE=0
+ENDPOINT="" BIND="" HTTPS="" VERSION="" DOWNLOAD=0 UNINSTALL=0 PURGE=0
 
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
@@ -33,14 +36,16 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --endpoint) need_value "$@"; ENDPOINT="$2"; shift 2 ;;
     --bind) need_value "$@"; BIND="$2"; shift 2 ;;
+    --https) need_value "$@"; HTTPS="$2"; shift 2 ;;
     --version) need_value "$@"; VERSION="$2"; shift 2 ;;
     --download) DOWNLOAD=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
+[[ -z "$HTTPS" || "$HTTPS" == auto || "$HTTPS" == self ]] || die "--https must be auto or self"
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 command -v systemctl >/dev/null || die "systemd is required"
 
@@ -152,11 +157,16 @@ mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
 if [[ ! -f $ENV_FILE ]]; then
   cat > "$ENV_FILE" <<ENV
 WGDASH_BIND=${BIND:-127.0.0.1:8080}
-# WGDASH_SECURE_COOKIE=1   # set when served behind HTTPS
-# WGDASH_UPDATE_CHECK=0    # stop the dashboard from asking GitHub for new releases
+# Built-in HTTPS on the non-loopback addresses: "auto" = Let's Encrypt certificate for the endpoint
+# hostname (set dashboard access to Internet under Security; accepts the Let's Encrypt terms),
+# "self" = self-signed certificate (check it with: wgdash tls-fingerprint).
+$( [[ -n "$HTTPS" ]] && echo "WGDASH_TLS=$HTTPS" || echo "# WGDASH_TLS=auto" )
+# WGDASH_SECURE_COOKIE=1          # set when a reverse proxy serves the dashboard over HTTPS
+# WGDASH_TRUSTED_PROXIES=127.0.0.1  # set when a reverse proxy is in front, so client addresses are real
+# WGDASH_UPDATE_CHECK=0           # stop the dashboard from asking GitHub for new releases
 ENV
-elif [[ -n "$BIND" ]]; then
-  echo "note: $ENV_FILE already exists; --bind ignored (edit WGDASH_BIND there)"
+elif [[ -n "$BIND$HTTPS" ]]; then
+  echo "note: $ENV_FILE already exists; --bind/--https ignored (edit WGDASH_BIND / WGDASH_TLS there)"
 fi
 BIND="$(sed -n 's/^WGDASH_BIND=//p' "$ENV_FILE" | tail -n 1)"
 BIND="${BIND:-127.0.0.1:8080}"
@@ -202,4 +212,7 @@ fi
 if journalctl -u wgdash --since "-30 sec" --no-pager 2>/dev/null | grep -q "apply: "; then
   echo "    note: applying the configuration reported errors – see: journalctl -u wgdash -n 40"
 fi
-echo "    update later with: sudo wgdash update"
+if [[ -z "$OLD_VERSION" ]]; then
+  echo "    then turn on two-factor codes or add a passkey under Security"
+fi
+echo "    update later with: sudo wgdash update     locked out: sudo wgdash reset-login"

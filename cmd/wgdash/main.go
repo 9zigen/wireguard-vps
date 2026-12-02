@@ -7,12 +7,13 @@
 //	wgdash down           remove all wgdash interfaces, routes, rules and the nft table
 //	wgdash peer-conf NAME print a peer's client config
 //	wgdash update [-check] install the latest release and restart the service
+//	wgdash reset-login    remove 2FA, passkeys and the access allowlist (keeps the password)
+//	wgdash tls-fingerprint print the self-signed certificate's fingerprint
 package main
 
 import (
 	"bufio"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -56,9 +57,14 @@ usage:
   wgdash down                 remove everything wgdash created on the host
   wgdash peer-conf NAME       print a peer's client config
   wgdash update [-check]      install the latest release and restart the service
+  wgdash reset-login          locked out? removes 2FA, passkeys and the allowlist (keeps the password)
+  wgdash tls-fingerprint      SHA-256 fingerprint of the self-signed certificate
   wgdash version
 
 environment:
+  WGDASH_TLS            built-in HTTPS: "auto" (Let's Encrypt, needs public access and a hostname
+                        endpoint; setting it accepts the Let's Encrypt terms) or "self" (self-signed)
+  WGDASH_TRUSTED_PROXIES  reverse proxies whose X-Forwarded-For is believed, e.g. 127.0.0.1
   WGDASH_UPDATE_CHECK   set to 0 to stop the dashboard from checking GitHub for new releases
   WGDASH_STATE          state file (default /var/lib/wgdash/state.json)
   WGDASH_BIND           listen address (default 127.0.0.1:8080)
@@ -89,7 +95,7 @@ func main() {
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
 		bind := fs.String("bind", env("WGDASH_BIND", "127.0.0.1:8080"), "listen address")
 		_ = fs.Parse(args)
-		serve(open(), sys, *bind)
+		serve(open(), sys, *bind, statePath)
 
 	case "set-password":
 		fs := flag.NewFlagSet("set-password", flag.ExitOnError)
@@ -135,6 +141,19 @@ func main() {
 			}
 		}
 		log.Fatal("peer not found")
+
+	case "reset-login":
+		if err := open().ResetLogin(); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("two-factor codes, passkeys and the access allowlist were removed; password sign-in is on; everyone is signed out")
+
+	case "tls-fingerprint":
+		fp, err := certFingerprint(filepath.Dir(statePath))
+		if err != nil {
+			log.Fatalf("no self-signed certificate yet (it is created when wgdash starts with WGDASH_TLS=self): %v", err)
+		}
+		fmt.Println(fp)
 
 	case "update":
 		fs := flag.NewFlagSet("update", flag.ExitOnError)
@@ -217,9 +236,18 @@ func selfUpdate(checkOnly, force bool) {
 	}
 }
 
-func serve(st *store.Store, sys *system.System, bind string) {
+func serve(st *store.Store, sys *system.System, bind, statePath string) {
+	stateDir := filepath.Dir(statePath)
 	srv := api.New(st, sys, web.Dist(), os.Getenv("WGDASH_SECURE_COOKIE") == "1")
 	srv.Version = version
+	srv.TLSMode = os.Getenv("WGDASH_TLS")
+	srv.SignInLogPath = filepath.Join(stateDir, "signins.json")
+	srv.LoadSignIns()
+	proxies, err := parseTrustedProxies(os.Getenv("WGDASH_TRUSTED_PROXIES"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv.TrustedProxies = proxies
 	if os.Getenv("WGDASH_UPDATE_CHECK") != "0" {
 		srv.Updates = update.NewChecker(version)
 		go srv.Updates.Run(context.Background())
@@ -230,15 +258,19 @@ func serve(st *store.Store, sys *system.System, bind string) {
 	if sys.DryRun {
 		log.Print("dry-run mode: nothing will be applied to the host")
 	}
-	srv.ApplyNow()
 
-	hs := &http.Server{Addr: bind, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		log.Printf("wgdash %s listening on http://%s", version, bind)
-		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
+	ls, err := newListeners(srv.Handler(), st, sys, bind, srv.TLSMode, stateDir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv.Port, sys.DashPort = portNumber(ls.port), portNumber(ls.port)
+	log.Printf("wgdash %s starting", version)
+	srv.ApplyNow() // VPN addresses exist only after this
+	if err := ls.reconcile(); err != nil {
+		log.Fatal(err)
+	}
+	srv.AfterApply = func() { _ = ls.reconcile() }
+
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	for s := range sig {
@@ -251,5 +283,5 @@ func serve(st *store.Store, sys *system.System, bind string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = hs.Shutdown(ctx)
+	ls.shutdown(ctx)
 }

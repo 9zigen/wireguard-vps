@@ -410,3 +410,26 @@ func TestNftSyntax(t *testing.T) {
 		t.Fatalf("nft rejected ruleset: %s", out)
 	}
 }
+
+// VPN-only dashboard: its port is accepted only from the tunnels and loopback.
+func TestDashboardVPNOnlyFirewall(t *testing.T) {
+	s := newStore(t)
+	env := env0
+	env.DashPort = 8080
+	if strings.Contains(NftRuleset(s.Snapshot(), env), "chain input") {
+		t.Fatal("input chain present although the dashboard is not VPN-only")
+	}
+	in := netIn(net0(s))
+	in.CIDR6 = "fd00:8::/64"
+	if err := s.UpdateNetwork(net0(s).ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSettings(store.SettingsInput{DashboardAccess: ptr(store.AccessVPN)}); err != nil {
+		t.Fatal(err)
+	}
+	rs := NftRuleset(s.Snapshot(), env)
+	contains(t, rs,
+		`tcp dport 8080 ip daddr { 10.8.0.1 } iifname != { "lo", "wg0" } drop`,
+		`tcp dport 8080 ip6 daddr { fd00:8::1 } iifname != { "lo", "wg0" } drop`)
+	nftCheck(t, rs)
+}

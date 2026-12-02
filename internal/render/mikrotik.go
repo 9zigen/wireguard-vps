@@ -90,7 +90,9 @@ func (o *MikroTikOpts) normalize(p *store.Peer) error {
 	return nil
 }
 
-func q(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"` }
+func q(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"`
+}
 
 // removeLines deletes every object tagged with tag, in dependency order.
 func removeLines(tag string) []string {

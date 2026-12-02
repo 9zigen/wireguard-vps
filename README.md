@@ -73,9 +73,31 @@ The dashboard listens on `127.0.0.1:8080` by default, so reach it through SSH:
 ssh -L 8080:127.0.0.1:8080 root@your-vps   # then open http://localhost:8080
 ```
 
-Other ways to expose it:
-- **Only over the VPN**: set `WGDASH_BIND=10.8.0.1:8080` in `/etc/default/wgdash`, then `systemctl restart wgdash` (connect a peer first).
-- **HTTPS reverse proxy** (Caddy/nginx) in front of `127.0.0.1:8080`, with `WGDASH_SECURE_COOKIE=1`.
+Other ways to reach it are under **Security → Where the dashboard is reachable**; no restart is needed:
+- **VPN peers**: the dashboard also listens on each network's server address (`http://10.8.0.1:8080`). wgdash adds a firewall rule so that port only answers through the tunnels.
+- **Internet**: port 443 on every address, over built-in HTTPS (see below).
+- **HTTPS reverse proxy** (Caddy/nginx) in front of `127.0.0.1:8080`: set `WGDASH_SECURE_COOKIE=1` and `WGDASH_TRUSTED_PROXIES=127.0.0.1` in `/etc/default/wgdash`.
+
+### Securing the dashboard
+
+Everything here is on the **Security** tab.
+
+- **Two-factor codes** (TOTP): scan the QR code with an authenticator app. The password then also needs a 6-digit code. You get eight one-time recovery codes.
+- **Passkeys**: sign in with a fingerprint, face or security key, without the password. Browsers only allow passkeys over HTTPS or on `http://localhost` (an SSH tunnel counts), and a passkey works only on the hostname it was created on. With a passkey registered you can turn password sign-in off entirely.
+- **Allowed networks**: a list of networks that may reach the dashboard at all, for example your VPN subnets. Everything else is refused before the sign-in page. Loopback always gets through, so an SSH tunnel remains a way in.
+- **Sign-in activity** and **Sign out everywhere else**.
+- Adding a passkey, turning two-factor off and similar changes ask for the password again.
+
+**Built-in HTTPS.** Set `WGDASH_TLS` in `/etc/default/wgdash` (or pass `--https auto|self` to the installer) and restart:
+
+| `WGDASH_TLS` | What you get |
+|---|---|
+| `auto` | A Let's Encrypt certificate for the endpoint hostname, served on port 443 once dashboard access is set to **Internet**. Port 443 must be reachable from the internet. Setting this accepts the [Let's Encrypt Subscriber Agreement](https://letsencrypt.org/repository/). |
+| `self` | A self-signed certificate on every non-loopback address, including the VPN addresses. Your browser will warn once; compare the fingerprint with `wgdash tls-fingerprint`. |
+
+The loopback address always stays plain HTTP, for SSH tunnels and reverse proxies.
+
+**Locked out?** On the VPS, `sudo wgdash reset-login` removes two-factor codes, passkeys and the allowed-networks list, turns password sign-in back on and signs everyone out. The password is kept; `sudo wgdash set-password` changes it.
 
 ### CLI
 
@@ -87,6 +109,8 @@ wgdash apply                  re-apply state to the host
 wgdash down                   remove every interface, route, rule and nft table wgdash created
 wgdash peer-conf NAME         print a peer's client config
 wgdash update [-check]        install the latest release and restart the service
+wgdash reset-login            remove 2FA, passkeys and the allowed-networks list (keeps the password)
+wgdash tls-fingerprint        SHA-256 fingerprint of the self-signed certificate
 ```
 
 ## Scenarios
@@ -140,7 +164,8 @@ The **Routing → Access matrix** shows who can open connections to whom, how ea
 ## Security notes
 
 - Generated client private keys are stored on the server so they can be shown as QR codes. For sensitive devices, paste the device's own **public key** when you create the peer. The private key then never touches the VPS.
-- Sessions are HMAC-signed, HttpOnly, SameSite=Strict cookies. Changes need a custom header (CSRF protection), login is rate-limited, and a strict Content Security Policy is set. Changing the password signs out every session.
+- Sessions are HMAC-signed, HttpOnly, SameSite=Strict cookies. Changes need a custom header (CSRF protection), sign-in attempts are rate-limited per client address, and a strict Content Security Policy is set. Changing the password signs out every session.
+- Two-factor secrets, recovery-code hashes and passkey public keys live in the state file and are never sent to the browser. Passkey verification requires user verification (PIN or biometric) and is bound to the dashboard's origin.
 - If the host already runs a firewall with a `drop` policy on forward (ufw, firewalld, Docker), it must also allow the forwarded traffic. An accept in wgdash's chain can't override a drop in another chain. For ufw: `ufw route allow in on wg0` and `ufw allow 51820/udp`.
 
 ## Development
@@ -158,7 +183,9 @@ cmd/wgdash/          CLI entry point
 internal/store/      state model, validation, persistence, key generation
 internal/render/     pure functions: wg configs, client configs, nftables, ip routes/rules
 internal/system/     applies the plan to the host, reads `wg show` status
-internal/api/        HTTP API, auth, embedded SPA serving
+internal/api/        HTTP API, sessions, access control, embedded SPA serving
+internal/auth/       TOTP, recovery codes and passkey (WebAuthn) verification
+internal/update/     release check and self-update
 web/                 React + shadcn/ui dashboard (src/components/ui are shadcn components)
 deploy/              install.sh, systemd unit
 ```

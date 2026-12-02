@@ -1,0 +1,265 @@
+package api
+
+import (
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/9zigen/wireguard-vps/internal/auth"
+	"github.com/9zigen/wireguard-vps/internal/store"
+	"github.com/9zigen/wireguard-vps/internal/system"
+)
+
+func newTestServer(t *testing.T) (*Server, *store.Store, *client) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "s.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPassword("correct horse"); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, system.New(t.TempDir(), true), nil, false)
+	srv.SignInLogPath = filepath.Join(t.TempDir(), "signins.json")
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	return srv, st, &client{t: t, c: &http.Client{Jar: jar}, url: ts.URL}
+}
+
+func currentCode(t *testing.T, secret string, offset int64) string {
+	t.Helper()
+	code, err := auth.TOTPCode(secret, uint64(time.Now().Unix()/30+offset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func TestTwoFactorFlow(t *testing.T) {
+	_, st, c := newTestServer(t)
+	login := func(body string) (int, map[string]any) {
+		code, m, _ := c.do("POST", "/api/login", body, false)
+		return code, m
+	}
+	if code, _ := login(`{"password":"correct horse"}`); code != 200 {
+		t.Fatalf("login = %d", code)
+	}
+
+	// turning two-factor on needs the password again, then a valid code
+	if code, _, _ := c.do("POST", "/api/2fa/setup", `{"password":"nope"}`, true); code != 401 {
+		t.Fatalf("setup with a wrong password = %d", code)
+	}
+	code, m, _ := c.do("POST", "/api/2fa/setup", `{"password":"correct horse"}`, true)
+	if code != 200 || !strings.HasPrefix(m["uri"].(string), "otpauth://totp/") {
+		t.Fatalf("setup: %d %v", code, m)
+	}
+	secret := m["secret"].(string)
+	if code, _, _ := c.do("POST", "/api/2fa/enable", `{"code":"000000"}`, true); code != 400 {
+		t.Fatalf("enable with a wrong code = %d", code)
+	}
+	if st.Snapshot().Settings.Auth.TOTPSecret != "" {
+		t.Fatal("two-factor enabled without a valid code")
+	}
+	code, m, raw := c.do("POST", "/api/2fa/enable", `{"code":"`+currentCode(t, secret, 0)+`"}`, true)
+	if code != 200 {
+		t.Fatalf("enable: %d %s", code, raw)
+	}
+	recovery := m["recovery_codes"].([]any)
+	if len(recovery) != 8 {
+		t.Fatalf("recovery codes: %v", recovery)
+	}
+
+	// secrets never reach the browser
+	if _, _, raw := c.do("GET", "/api/security", "", false); strings.Contains(raw, secret) || strings.Contains(raw, "hash") {
+		t.Fatalf("security view leaks secrets: %s", raw)
+	}
+	if _, _, raw := c.do("GET", "/api/state", "", false); strings.Contains(raw, secret) || strings.Contains(raw, "totp") {
+		t.Fatalf("state leaks two-factor data: %s", raw)
+	}
+
+	// signing in now needs the password and a code
+	c.do("POST", "/api/logout", "", false)
+	if code, m := login(`{"password":"correct horse"}`); code != 401 || m["need_code"] != true {
+		t.Fatalf("password alone: %d %v", code, m)
+	}
+	if code, _, _ := c.do("GET", "/api/state", "", false); code != 401 {
+		t.Fatal("password alone opened a session")
+	}
+	if code, _ := login(`{"password":"correct horse","code":"000000"}`); code != 401 {
+		t.Fatalf("wrong code = %d", code)
+	}
+	// the step used during setup is spent; the next one works, once
+	next := currentCode(t, secret, 1)
+	if code, m := login(`{"password":"correct horse","code":"` + next + `"}`); code != 200 {
+		t.Fatalf("password + code: %d %v", code, m)
+	}
+	c.do("POST", "/api/logout", "", false)
+	if code, _ := login(`{"password":"correct horse","code":"` + next + `"}`); code != 401 {
+		t.Fatal("a code was accepted twice")
+	}
+
+	// a recovery code works once
+	rc := recovery[0].(string)
+	if code, m := login(`{"password":"correct horse","code":"` + rc + `"}`); code != 200 {
+		t.Fatalf("recovery code: %d %v", code, m)
+	}
+	c.do("POST", "/api/logout", "", false)
+	if code, _ := login(`{"password":"correct horse","code":"` + rc + `"}`); code != 401 {
+		t.Fatal("a recovery code was accepted twice")
+	}
+	if n := len(st.Snapshot().Settings.Auth.RecoveryHashes); n != 7 {
+		t.Fatalf("recovery codes left = %d", n)
+	}
+
+	// the history shows what happened, newest first
+	if code, _ := login(`{"password":"correct horse","code":"` + recovery[1].(string) + `"}`); code != 200 {
+		t.Fatal("second recovery code refused")
+	}
+	_, sec, _ := c.do("GET", "/api/security", "", false)
+	signins := sec["signins"].([]any)
+	if first := signins[0].(map[string]any); first["ok"] != true || first["method"] != "password + recovery code" {
+		t.Fatalf("history: %v", signins)
+	}
+	if sec["totp_enabled"] != true || sec["recovery_left"].(float64) != 6 {
+		t.Fatalf("security view: %v", sec)
+	}
+
+	// turning it off needs the password
+	if code, _, _ := c.do("POST", "/api/2fa/disable", `{"password":"nope"}`, true); code != 401 {
+		t.Fatal("two-factor disabled with a wrong password")
+	}
+	if code, _, _ := c.do("POST", "/api/2fa/disable", `{"password":"correct horse"}`, true); code != 200 {
+		t.Fatal("disable failed")
+	}
+	c.do("POST", "/api/logout", "", false)
+	if code, _ := login(`{"password":"correct horse"}`); code != 200 {
+		t.Fatal("password login after disabling two-factor")
+	}
+}
+
+func TestSignOutEverywhere(t *testing.T) {
+	_, _, a := newTestServer(t)
+	jar, _ := cookiejar.New(nil)
+	b := &client{t: t, c: &http.Client{Jar: jar}, url: a.url}
+	for _, c := range []*client{a, b} {
+		if code, _, _ := c.do("POST", "/api/login", `{"password":"correct horse"}`, false); code != 200 {
+			t.Fatal("login")
+		}
+	}
+	if code, _, _ := a.do("POST", "/api/sessions/revoke", "", true); code != 200 {
+		t.Fatal("revoke")
+	}
+	if code, _, _ := a.do("GET", "/api/state", "", false); code != 200 {
+		t.Fatal("the session that asked must stay signed in")
+	}
+	if code, _, _ := b.do("GET", "/api/state", "", false); code != 401 {
+		t.Fatal("the other session survived")
+	}
+}
+
+func TestAllowlist(t *testing.T) {
+	srv, st, c := newTestServer(t)
+	if code, _, _ := c.do("POST", "/api/login", `{"password":"correct horse"}`, false); code != 200 {
+		t.Fatal("login")
+	}
+	// the test client is on loopback, which is always allowed
+	if code, m, _ := c.do("PUT", "/api/settings", `{"access_allow":["10.8.0.0/24"]}`, true); code != 200 {
+		t.Fatalf("set allowlist: %d %v", code, m)
+	}
+	if code, _, _ := c.do("GET", "/api/state", "", false); code != 200 {
+		t.Fatal("loopback locked out by the allowlist")
+	}
+
+	h := srv.Handler()
+	get := func(remote string, hdr map[string]string) int {
+		r := httptest.NewRequest("GET", "/api/login/methods", nil)
+		r.RemoteAddr = remote
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := get("10.8.0.7:5000", nil); code != 200 {
+		t.Fatalf("allowed address = %d", code)
+	}
+	if code := get("198.51.100.9:5000", nil); code != 403 {
+		t.Fatalf("address outside the list = %d", code)
+	}
+	// forged X-Forwarded-For from an untrusted address is ignored
+	if code := get("198.51.100.9:5000", map[string]string{"X-Forwarded-For": "10.8.0.7"}); code != 403 {
+		t.Fatalf("forged X-Forwarded-For = %d", code)
+	}
+	// an undeclared local reverse proxy would make every client look like loopback: refuse
+	if code := get("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "198.51.100.9"}); code != 403 {
+		t.Fatalf("undeclared proxy = %d", code)
+	}
+	// once the proxy is declared, the real client address decides
+	srv.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	if code := get("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "198.51.100.9"}); code != 403 {
+		t.Fatalf("outside address via proxy = %d", code)
+	}
+	if code := get("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "6.6.6.6, 10.8.0.7"}); code != 200 {
+		t.Fatalf("allowed address via proxy = %d", code)
+	}
+	if code := get("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "10.8.0.7, 198.51.100.9"}); code != 403 {
+		t.Fatalf("client-supplied X-Forwarded-For prefix was believed = %d", code)
+	}
+	srv.TrustedProxies = nil
+
+	// a list that excludes the person saving it is refused
+	put := func(remote, body string) int {
+		r := httptest.NewRequest("PUT", "/api/settings", strings.NewReader(body))
+		r.RemoteAddr = remote
+		r.Header.Set("X-WGDash", "1")
+		r.AddCookie(&http.Cookie{Name: cookieName, Value: srv.makeToken()})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := put("10.8.0.7:5000", `{"access_allow":["192.168.50.0/24"]}`); code != 400 {
+		t.Fatalf("self-lockout = %d", code)
+	}
+	if got := st.Snapshot().Settings.AccessAllow; len(got) != 1 || got[0] != "10.8.0.0/24" {
+		t.Fatalf("allowlist changed: %v", got)
+	}
+	// public access needs HTTPS
+	if code := put("10.8.0.7:5000", `{"dashboard_access":"public"}`); code != 400 {
+		t.Fatalf("public without TLS = %d", code)
+	}
+	if code := put("10.8.0.7:5000", `{"dashboard_access":"vpn"}`); code != 200 {
+		t.Fatalf("vpn access = %d", code)
+	}
+
+	// the shell command clears everything that can lock the admin out
+	if err := st.ResetLogin(); err != nil {
+		t.Fatal(err)
+	}
+	if code := get("198.51.100.9:5000", nil); code != 200 {
+		t.Fatalf("after reset-login = %d", code)
+	}
+}
+
+func TestPasswordLoginNeedsPasskey(t *testing.T) {
+	_, st, c := newTestServer(t)
+	if code, _, _ := c.do("POST", "/api/login", `{"password":"correct horse"}`, false); code != 200 {
+		t.Fatal("login")
+	}
+	if code, _, _ := c.do("POST", "/api/password-login", `{"password":"correct horse","enabled":false}`, true); code != 400 {
+		t.Fatalf("password sign-in turned off without a passkey = %d", code)
+	}
+	if st.Snapshot().Settings.Auth.PasswordLoginDisabled {
+		t.Fatal("password sign-in is off with no passkey")
+	}
+	// passkeys cannot be bound to an IP address (the test server is 127.0.0.1)
+	if code, m, _ := c.do("POST", "/api/passkeys/options", `{"password":"correct horse"}`, true); code != 400 {
+		t.Fatalf("passkey on an IP address: %d %v", code, m)
+	}
+}

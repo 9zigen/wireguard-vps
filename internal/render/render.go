@@ -42,6 +42,7 @@ type Env struct {
 	WANAddr4 string   // primary IPv4 on the WAN interface (target of "auto" public IPv4)
 	KeepTCP  []string // ports/ranges that stay on the VPS when its IPv4 is forwarded
 	KeepUDP  []string
+	DashPort int // dashboard TCP port (0 = unknown)
 }
 
 func ActivePeers(st *store.State, netID string) []store.Peer {
@@ -502,6 +503,28 @@ func NftRuleset(st *store.State, env Env) string {
 	if len(nat) == 0 {
 		nat = []string{"# no NAT networks"}
 	}
+	// VPN-only dashboard: it listens on the VPN server addresses, which other hosts on the WAN
+	// segment could still address directly. Only accept it from the tunnels and loopback.
+	input := ""
+	if st.Settings.DashboardAccess == store.AccessVPN && env.DashPort > 0 {
+		var a4, a6 []string
+		for _, n := range st.Networks {
+			a4 = append(a4, store.ServerAddr(n.CIDR).String())
+			if n.CIDR6 != "" {
+				a6 = append(a6, store.ServerAddr(n.CIDR6).String())
+			}
+		}
+		from := set(append([]string{strconv.Quote("lo")}, ifs...))
+		in := []string{fmt.Sprintf("tcp dport %d ip daddr %s iifname != %s drop", env.DashPort, set(a4), from)}
+		if len(a6) > 0 {
+			in = append(in, fmt.Sprintf("tcp dport %d ip6 daddr %s iifname != %s drop", env.DashPort, set(a6), from))
+		}
+		input = fmt.Sprintf(`  chain input {
+    type filter hook input priority filter - 5; policy accept;
+%s
+  }
+`, "    "+strings.Join(in, "\n    "))
+	}
 	ind := func(l []string) string { return "    " + strings.Join(l, "\n    ") }
 	prerouting := ""
 	if len(pre) > 0 {
@@ -519,7 +542,7 @@ table inet wgdash {
     type filter hook forward priority filter - 5; policy accept;
 %s
   }
-%s  chain postrouting {
+%s%s  chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
 %s
   }
@@ -529,7 +552,7 @@ table inet wgdash {
     iifname %s tcp flags syn tcp option maxseg size set rt mtu
   }
 }
-`, ind(fwd), prerouting, ind(nat), allIfaces, allIfaces)
+`, ind(fwd), prerouting, input, ind(nat), allIfaces, allIfaces)
 }
 
 func sortPair(a, b string) [2]string {

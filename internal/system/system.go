@@ -20,9 +20,10 @@ import (
 )
 
 type System struct {
-	RunDir string
-	DryRun bool
-	mu     sync.Mutex
+	RunDir   string
+	DryRun   bool
+	DashPort int // dashboard port, protected by the firewall in VPN-only mode
+	mu       sync.Mutex
 }
 
 func New(runDir string, dryRun bool) *System { return &System{RunDir: runDir, DryRun: dryRun} }
@@ -159,7 +160,7 @@ func (s *System) ListeningPorts(wanAddrs []netip.Prefix) (tcp, udp []string) {
 func (s *System) Env(st *store.State) render.Env {
 	wan := s.WAN(st)
 	addrs := s.WANAddrs(wan)
-	env := render.Env{WAN: wan}
+	env := render.Env{WAN: wan, DashPort: s.DashPort}
 	for _, a := range addrs {
 		if a.Addr().Is4() {
 			env.WANAddr4 = a.Addr().String()

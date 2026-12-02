@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -46,6 +45,17 @@ type Server struct {
 
 	applyMu sync.Mutex    // serialises snapshot+apply, so the newest state is applied last
 	verify  chan struct{} // bounds concurrent password hashing (scrypt needs ~32 MB each)
+
+	// access control (security.go)
+	TrustedProxies []netip.Prefix // reverse proxies whose X-Forwarded-For is believed
+	TLSMode        string         // "", "self" or "auto": built-in HTTPS on the non-loopback listeners
+	Port           int            // dashboard port, shown in the UI for VPN access
+	SignInLogPath  string         // where the sign-in history is kept ("" = memory only)
+	AfterApply     func()         // called after each apply (listeners follow the settings)
+	signins        []SignIn
+	challenges     map[string]challenge
+	pendingTOTP    string
+	pendingTOTPAt  time.Time
 }
 
 type ApplyResult struct {
@@ -56,7 +66,7 @@ type ApplyResult struct {
 func New(st *store.Store, sys *system.System, static fs.FS, secure bool) *Server {
 	return &Server{Store: st, Sys: sys, Static: static, SecureCookie: secure,
 		fails: map[string][]time.Time{}, lastApply: ApplyResult{Errors: []string{}},
-		verify: make(chan struct{}, 2)}
+		verify: make(chan struct{}, 2), challenges: map[string]challenge{}}
 }
 
 // ApplyNow pushes the current state to the host.
@@ -69,6 +79,9 @@ func (s *Server) ApplyNow() []string {
 	s.mu.Unlock()
 	for _, e := range errs {
 		log.Printf("apply: %s", e)
+	}
+	if s.AfterApply != nil {
+		s.AfterApply()
 	}
 	return errs
 }
@@ -141,9 +154,9 @@ func (s *Server) checkToken(tok string) bool {
 	return hmac.Equal([]byte(parts[2]), []byte(s.sign(parts[0]+"."+parts[1])))
 }
 
-func (s *Server) setSession(w http.ResponseWriter) {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.makeToken(), Path: "/", MaxAge: int(sessionTTL.Seconds()),
-		HttpOnly: true, Secure: s.SecureCookie, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: s.SecureCookie || r.TLS != nil, SameSite: http.SameSiteStrictMode})
 }
 
 // auth wraps a handler: valid session required; mutations need the X-WGDash header (CSRF).
@@ -162,62 +175,9 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Password string `json:"password"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	ip := clientIP(r)
-	s.mu.Lock()
-	var recent []time.Time
-	for _, t := range s.fails[ip] {
-		if time.Since(t) < 5*time.Minute {
-			recent = append(recent, t)
-		}
-	}
-	limited := len(recent) >= 10
-	if !limited {
-		// count the attempt before checking it, so parallel requests cannot outrun the limit
-		recent = append(recent, time.Now())
-	}
-	s.fails[ip] = recent
-	s.mu.Unlock()
-	if limited {
-		writeJSON(w, 429, map[string]string{"detail": "too many attempts, try again later"})
-		return
-	}
-	select {
-	case s.verify <- struct{}{}:
-	case <-r.Context().Done():
-		return
-	}
-	ok := store.VerifyPassword(body.Password, s.Store.Snapshot().Settings.AdminHash)
-	<-s.verify
-	if !ok {
-		time.Sleep(time.Second)
-		writeJSON(w, 401, map[string]string{"detail": "wrong password"})
-		return
-	}
-	s.mu.Lock()
-	delete(s.fails, ip)
-	s.mu.Unlock()
-	s.setSession(w)
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: s.SecureCookie})
+		SameSite: http.SameSiteStrictMode, Secure: s.SecureCookie || r.TLS != nil})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -251,6 +211,10 @@ type SettingsView struct {
 	WANAddr4    string   `json:"wan_addr4"` // primary IPv4 ("auto" public IPv4)
 	KeepTCP     []string `json:"keep_tcp"`  // effective ports kept on the VPS
 	KeepUDP     []string `json:"keep_udp"`
+
+	AccessAllow     []string `json:"access_allow"`
+	DashboardAccess string   `json:"dashboard_access"`
+	DashboardPort   int      `json:"dashboard_port"`
 }
 
 type StateView struct {
@@ -283,6 +247,13 @@ func (s *Server) stateView() StateView {
 			WANAddrs: []string{}, WANAddr4: env.WANAddr4, KeepTCP: keepTCP, KeepUDP: keepUDP}}
 	if v.Settings.KeepPorts == nil {
 		v.Settings.KeepPorts = []string{}
+	}
+	v.Settings.AccessAllow, v.Settings.DashboardPort = st.Settings.AccessAllow, s.Port
+	if v.Settings.AccessAllow == nil {
+		v.Settings.AccessAllow = []string{}
+	}
+	if v.Settings.DashboardAccess = st.Settings.DashboardAccess; v.Settings.DashboardAccess == "" {
+		v.Settings.DashboardAccess = store.AccessLocal
 	}
 	for _, a := range wanAddrs {
 		v.Settings.WANAddrs = append(v.Settings.WANAddrs, a.String())
@@ -499,6 +470,24 @@ func (s *Server) Handler() http.Handler {
 		if !decode(w, r, &in) {
 			return
 		}
+		// refuse changes that would cut off the person making them
+		if in.AccessAllow != nil {
+			list, err := store.NormCIDRList(*in.AccessAllow, "allowed network")
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			if ip, _ := s.clientAddr(r); !allowedBy(list, ip) {
+				writeJSON(w, 400, map[string]string{"detail": "That list does not include your own address (" +
+					ip.String() + "). Add it, or you would lock yourself out."})
+				return
+			}
+		}
+		if in.DashboardAccess != nil && *in.DashboardAccess == store.AccessPublic && s.TLSMode == "" {
+			writeJSON(w, 400, map[string]string{"detail": "Public access needs built-in HTTPS. Set WGDASH_TLS=auto " +
+				"(or self) in /etc/default/wgdash and restart wgdash first."})
+			return
+		}
 		if err := s.Store.UpdateSettings(in); err != nil {
 			writeErr(w, err)
 			return
@@ -521,9 +510,11 @@ func (s *Server) Handler() http.Handler {
 			writeErr(w, err)
 			return
 		}
-		s.setSession(w)
+		s.setSession(w, r)
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
+
+	s.securityRoutes(mux)
 
 	mux.HandleFunc("POST /api/update/check", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		if s.Updates == nil {
@@ -539,7 +530,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 404, map[string]string{"detail": "not found"})
 	})
 	mux.Handle("/", s.spa())
-	return securityHeaders(mux)
+	return s.guard(s.securityHeaders(mux))
 }
 
 // spa serves the built frontend, falling back to index.html for client-side routes.
@@ -566,8 +557,11 @@ func (s *Server) spa() http.Handler {
 	})
 }
 
-func securityHeaders(h http.Handler) http.Handler {
+func (s *Server) securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && s.TLSMode == "auto" {
+			w.Header().Set("Strict-Transport-Security", "max-age=15552000")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")

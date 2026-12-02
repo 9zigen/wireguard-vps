@@ -58,6 +58,40 @@ type Settings struct {
 	KeepPorts []string `json:"keep_ports"`
 	AdminHash string   `json:"admin_hash,omitempty"`
 	Secret    string   `json:"secret,omitempty"`
+	// AccessAllow limits which client networks may reach the dashboard at all (empty = any).
+	// Loopback is always allowed, so an SSH tunnel remains a way in.
+	AccessAllow []string `json:"access_allow"`
+	// DashboardAccess is where the dashboard listens besides WGDASH_BIND: "local" (nowhere
+	// else), "vpn" (the VPN server addresses, reachable by connected peers only) or "public".
+	DashboardAccess string       `json:"dashboard_access"`
+	Auth            AuthSettings `json:"auth"`
+}
+
+const (
+	AccessLocal  = "local"
+	AccessVPN    = "vpn"
+	AccessPublic = "public"
+)
+
+// Passkey is a registered WebAuthn credential. It only works on the host it was created on.
+type Passkey struct {
+	ID        string `json:"id"`         // base64url credential id
+	Name      string `json:"name"`       // label chosen by the admin
+	RPID      string `json:"rp_id"`      // hostname it belongs to
+	PublicKey string `json:"public_key"` // base64 PKIX
+	SignCount uint32 `json:"sign_count"`
+	Created   int64  `json:"created"`
+	LastUsed  int64  `json:"last_used"`
+}
+
+// AuthSettings holds the second factors. Nothing in here is ever sent to the browser as is.
+type AuthSettings struct {
+	TOTPSecret     string    `json:"totp_secret,omitempty"`     // set = two-factor codes are required
+	TOTPLast       uint64    `json:"totp_last,omitempty"`       // last accepted time step (replay protection)
+	RecoveryHashes []string  `json:"recovery_hashes,omitempty"` // unused one-time recovery codes
+	Passkeys       []Passkey `json:"passkeys,omitempty"`
+	// PasswordLoginDisabled turns password sign-in off: a passkey is then the only way in.
+	PasswordLoginDisabled bool `json:"password_login_disabled,omitempty"`
 }
 
 type Network struct {
@@ -445,6 +479,28 @@ func Validate(st *State) error {
 	}
 	if err := checkDNS(st.Settings.DefaultDNS, "default DNS"); err != nil {
 		return err
+	}
+	switch st.Settings.DashboardAccess {
+	case "":
+		st.Settings.DashboardAccess = AccessLocal
+	case AccessLocal, AccessVPN, AccessPublic:
+	default:
+		return verr("dashboard access must be local, vpn or public")
+	}
+	for i, a := range st.Settings.AccessAllow {
+		p, err := ParsePrefix(a, 0, "allowed network")
+		if err != nil {
+			return err
+		}
+		st.Settings.AccessAllow[i] = p.String()
+	}
+	if st.Settings.Auth.PasswordLoginDisabled && len(st.Settings.Auth.Passkeys) == 0 {
+		return verr("password sign-in can only be turned off while a passkey is registered")
+	}
+	for _, pk := range st.Settings.Auth.Passkeys {
+		if err := checkText(pk.Name, "passkey name", 64); err != nil {
+			return err
+		}
 	}
 	ifaces, ports := map[string]string{}, map[int]string{}
 	var nets []struct {
@@ -1059,6 +1115,9 @@ type SettingsInput struct {
 	WANIface   *string   `json:"wan_iface"`
 	DefaultDNS *string   `json:"default_dns"`
 	KeepPorts  *[]string `json:"keep_ports"`
+
+	AccessAllow     *[]string `json:"access_allow"`
+	DashboardAccess *string   `json:"dashboard_access"`
 }
 
 func (s *Store) UpdateSettings(in SettingsInput) error {
@@ -1076,6 +1135,16 @@ func (s *Store) UpdateSettings(in SettingsInput) error {
 		}
 		if in.DefaultDNS != nil {
 			st.Settings.DefaultDNS = strings.TrimSpace(*in.DefaultDNS)
+		}
+		if in.AccessAllow != nil {
+			l, err := NormCIDRList(*in.AccessAllow, "allowed network")
+			if err != nil {
+				return err
+			}
+			st.Settings.AccessAllow = l
+		}
+		if in.DashboardAccess != nil {
+			st.Settings.DashboardAccess = *in.DashboardAccess
 		}
 		if in.KeepPorts != nil {
 			st.Settings.KeepPorts = []string{}
@@ -1096,6 +1165,30 @@ func (s *Store) SetPassword(pw string) error {
 	return s.mutate(func(st *State) error {
 		st.Settings.AdminHash = HashPassword(pw)
 		st.Settings.Secret = hex.EncodeToString(randBytes(32)) // invalidates sessions
+		return nil
+	})
+}
+
+// UpdateAuth changes the second-factor settings atomically (fn runs on a copy).
+func (s *Store) UpdateAuth(fn func(a *AuthSettings) error) error {
+	return s.mutate(func(st *State) error { return fn(&st.Settings.Auth) })
+}
+
+// RotateSecret invalidates every session ("sign out everywhere").
+func (s *Store) RotateSecret() error {
+	return s.mutate(func(st *State) error {
+		st.Settings.Secret = hex.EncodeToString(randBytes(32))
+		return nil
+	})
+}
+
+// ResetLogin is the way back in from the VPS shell: it removes two-factor codes, passkeys and
+// the access allowlist, re-enables password sign-in and signs everyone out. The password stays.
+func (s *Store) ResetLogin() error {
+	return s.mutate(func(st *State) error {
+		st.Settings.Auth = AuthSettings{}
+		st.Settings.AccessAllow = nil
+		st.Settings.Secret = hex.EncodeToString(randBytes(32))
 		return nil
 	})
 }

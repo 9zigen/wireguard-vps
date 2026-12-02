@@ -61,6 +61,9 @@ export interface AppState {
     wan_addr4: string
     keep_tcp: string[]
     keep_udp: string[]
+    access_allow: string[]
+    dashboard_access: "local" | "vpn" | "public"
+    dashboard_port: number
   }
   networks: Network[]
   peers: Peer[]
@@ -114,9 +117,43 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** the JSON error body, when there was one (e.g. `need_code` from the login) */
+    public data: Record<string, unknown> = {},
   ) {
     super(message)
   }
+}
+
+export interface SignIn {
+  at: number
+  ip: string
+  method: string
+  ok: boolean
+  detail: string
+  count: number
+}
+
+export interface PasskeyInfo {
+  id: string
+  name: string
+  rp_id: string
+  created: number
+  last_used: number
+  usable: boolean
+}
+
+export interface Security {
+  totp_enabled: boolean
+  recovery_left: number
+  passkeys: PasskeyInfo[]
+  passkey_host: string
+  passkey_error: string
+  password_login: boolean
+  signins: SignIn[]
+  client_ip: string
+  via_proxy: boolean
+  tls: "" | "self" | "auto"
+  secure: boolean
 }
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -130,7 +167,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   const data = ct.includes("json") ? await res.json() : await res.text()
   if (!res.ok) {
     const msg = typeof data === "object" && data?.detail ? data.detail : String(data || res.statusText)
-    throw new ApiError(res.status, msg)
+    throw new ApiError(res.status, msg, typeof data === "object" && data ? data : {})
   }
   return data as T
 }
@@ -154,6 +191,9 @@ export const useStatus = (enabled: boolean) =>
     enabled,
   })
 
+export const useSecurity = () =>
+  useQuery({ queryKey: ["security"], queryFn: () => api<Security>("GET", "/api/security") })
+
 export const usePlan = () => useQuery({ queryKey: ["plan"], queryFn: () => api<Plan>("GET", "/api/plan") })
 
 /** A mutation that refreshes state afterwards and toasts the result. */
@@ -174,6 +214,7 @@ export function useApiMutation<V = void>(
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["state"] })
       qc.invalidateQueries({ queryKey: ["plan"] })
+      qc.invalidateQueries({ queryKey: ["security"] })
     },
   })
 }

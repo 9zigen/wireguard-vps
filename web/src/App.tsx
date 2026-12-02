@@ -2,6 +2,7 @@ import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   LaptopIcon,
+  LockIcon,
   LogOutIcon,
   MoonIcon,
   NetworkIcon,
@@ -28,12 +29,14 @@ import { LoginPage } from "@/pages/login"
 import { NetworksPage } from "@/pages/networks"
 import { PeersPage } from "@/pages/peers"
 import { RoutingPage } from "@/pages/routing"
+import { SecurityPage } from "@/pages/security"
 import { SettingsPage } from "@/pages/settings"
 
 const TABS = [
   { id: "peers", label: "Peers", icon: UsersIcon },
   { id: "networks", label: "Networks", icon: NetworkIcon },
   { id: "routing", label: "Routing", icon: RouteIcon },
+  { id: "security", label: "Security", icon: LockIcon },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ] as const
 
@@ -111,7 +114,7 @@ export default function App() {
                 </div>
                 wgdash
               </div>
-              <TabsList className="hidden md:inline-flex">
+              <TabsList className="hidden lg:inline-flex">
                 {TABS.map((t) => (
                   <TabsTrigger key={t.id} value={t.id} className="px-3">
                     <t.icon /> {t.label}
@@ -161,7 +164,7 @@ export default function App() {
                 </Tooltip>
               </div>
             </div>
-            <div className="mx-auto w-full max-w-7xl px-4 pb-2 md:hidden">
+            <div className="mx-auto w-full max-w-7xl px-4 pb-2 lg:hidden">
               <TabsList className="w-full">
                 {TABS.map((t) => (
                   <TabsTrigger key={t.id} value={t.id}>
@@ -229,6 +232,9 @@ export default function App() {
             </TabsContent>
             <TabsContent value="routing">
               <RoutingPage state={s} />
+            </TabsContent>
+            <TabsContent value="security">
+              <SecurityPage state={s} />
             </TabsContent>
             <TabsContent value="settings">
               <SettingsPage key={JSON.stringify(s.settings)} state={s} />

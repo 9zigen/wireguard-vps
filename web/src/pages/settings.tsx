@@ -23,12 +23,6 @@ export function SettingsPage({ state }: { state: AppState }) {
     success: "Settings saved",
   })
 
-  const [pw, setPw] = React.useState({ current: "", new: "" })
-  const changePw = useApiMutation(() => api("POST", "/api/password", pw), {
-    success: "Password changed",
-    onSuccess: () => setPw({ current: "", new: "" }),
-  })
-
   return (
     <div className="grid max-w-3xl gap-6">
       <Card>
@@ -143,45 +137,6 @@ export function SettingsPage({ state }: { state: AppState }) {
           <CardFooter className="justify-end">
             <Button type="submit" disabled={save.isPending}>
               Save
-            </Button>
-          </CardFooter>
-        </form>
-      </Card>
-
-      <Card>
-        <form
-          className="contents"
-          onSubmit={(e) => {
-            e.preventDefault()
-            changePw.mutate(undefined, { onError: (e) => toast.error(e.message) })
-          }}
-        >
-          <CardHeader>
-            <CardTitle>Admin password</CardTitle>
-            <CardDescription>Changing it signs out every other session.</CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
-            <Field label="Current password">
-              <Input
-                type="password"
-                autoComplete="current-password"
-                value={pw.current}
-                onChange={(e) => setPw({ ...pw, current: e.target.value })}
-              />
-            </Field>
-            <Field label="New password" hint="At least 8 characters.">
-              <Input
-                type="password"
-                autoComplete="new-password"
-                minLength={8}
-                value={pw.new}
-                onChange={(e) => setPw({ ...pw, new: e.target.value })}
-              />
-            </Field>
-          </CardContent>
-          <CardFooter className="justify-end">
-            <Button type="submit" variant="outline" disabled={changePw.isPending || !pw.current || !pw.new}>
-              Change password
             </Button>
           </CardFooter>
         </form>
