@@ -47,6 +47,9 @@ type MikroTikOpts struct {
 	// preference, separated by commas: an interface name for point-to-point links (PPPoE), the
 	// gateway address for Ethernet/DHCP uplinks. The tunnel moves to the next when one fails.
 	ISPIface string `json:"isp_iface"`
+	// KeepISPInbound (mode wan) keeps connections that arrive on an ISP uplink's own public
+	// address working: their replies leave through the uplink they came in on.
+	KeepISPInbound bool `json:"keep_isp_inbound"`
 
 	uplinks []string
 }
@@ -384,14 +387,50 @@ func wanMode(w func(string, ...any), top func(menu, args string), c func(string)
 			wg, p.Address, q("wgdash-"+wg), o.DMZHost, c("DMZ - all inbound IPv4 to "+o.DMZHost))
 	}
 	w("")
-	w("# --- port forwards: inbound connections arrive on %s addressed to %s", wg, p.Address)
+	pubList := q("wgdash-" + wg + "-public")
+	w("# --- port forwards. Inbound connections from the internet arrive on %s addressed to %s", wg, p.Address)
 	if pub4 != "" {
-		w("# (the VPS forwards %s to it). Match them with in-interface=%s or in-interface-list=%s, for example:", pub4, wg, o.WANList)
+		w("# (the VPS forwards %s to it); LAN clients that open your services by their public name use", pub4)
+		w("# %s itself. This list holds both, so one rule per service covers internet and LAN:", pub4)
 	} else {
-		w("# Match them with in-interface=%s or in-interface-list=%s, for example:", wg, o.WANList)
+		w("# This list holds it, for use in your dst-nat rules:")
 	}
-	w("#   /ip firewall nat add chain=dstnat in-interface=%s protocol=tcp dst-port=443 action=dst-nat to-addresses=192.168.88.10", wg)
-	w("# Rules that match the ISP interface by name or its public address do not apply to this uplink.")
+	w("/ip firewall address-list add list=%s address=%s %s", pubList, p.Address, c("tunnel address - inbound via the VPS"))
+	if pub4 != "" {
+		w("/ip firewall address-list add list=%s address=%s %s", pubList, pub4, c("public IPv4 - as used from the LAN"))
+	}
+	w("#   /ip firewall nat add chain=dstnat dst-address-list=%s protocol=tcp dst-port=443 action=dst-nat to-addresses=192.168.88.10", pubList)
+	w("# In existing rules, replace dst-address=<ISP address> with dst-address-list=%s.", pubList)
+	w("# Keep your hairpin masquerade rule for clients in the same subnet as the server.")
+	if o.KeepISPInbound {
+		w("")
+		w("# --- keep inbound on the ISP uplinks working: a connection that comes in on an uplink's own")
+		w("# address is marked, and its replies leave through that uplink instead of the tunnel.")
+		n := 0
+		for _, up := range o.uplinks {
+			if _, err := netip.ParseAddr(up); err == nil {
+				w("# %s is a gateway address, so its interface is not known here: inbound on it is not kept.", up)
+				w("# Give that uplink as an interface name to include it.")
+				continue
+			}
+			n++
+			tbl := fmt.Sprintf("%s-isp%d", wg, n)
+			w("/routing table add name=%s fib %s", tbl, c("replies via "+up))
+			w("/ip route add dst-address=0.0.0.0/0 gateway=%s routing-table=%s %s", up, tbl, c("replies via "+up))
+			w("/ip firewall mangle add chain=prerouting in-interface=%s connection-state=new action=mark-connection new-connection-mark=%s passthrough=yes %s",
+				up, q(tbl), c("came in on "+up))
+			w("/ip firewall mangle add chain=prerouting in-interface=!%s connection-mark=%s action=mark-routing new-routing-mark=%s passthrough=no %s",
+				up, q(tbl), tbl, c("replies via "+up))
+			w("/ip firewall mangle add chain=output connection-mark=%s action=mark-routing new-routing-mark=%s passthrough=no %s",
+				q(tbl), tbl, c("router's own replies via "+up))
+			// one line: pasted scripts lose :local variables between lines
+			w(":if ([:len [/ip firewall filter find where action=fasttrack-connection]] > 0) do={/ip firewall filter add chain=forward connection-mark=%s action=accept place-before=[:pick [/ip firewall filter find where action=fasttrack-connection] 0] %s}",
+				q(tbl), c("keep "+up+" connections off fasttrack"))
+		}
+		if n == 0 {
+			w("# (no uplink was given as an interface name, so nothing was added)")
+		}
+	}
 	w("")
 	w("# --- DNS: the router's own lookups now leave through the VPS. If names stop resolving, your ISP's")
 	w("# resolvers refuse outside clients: /ip dns set servers=1.1.1.1,9.9.9.9")

@@ -166,6 +166,37 @@ func TestMikroTikWANMode(t *testing.T) {
 		t.Error("five uplinks accepted")
 	}
 
+	// the public address list covers inbound via the VPS and LAN clients using the public IP
+	contains(t, script,
+		`/ip firewall address-list add list="wgdash-wg-vps-public" address=10.8.0.2`,
+		`/ip firewall address-list add list="wgdash-wg-vps-public" address=203.0.113.10`,
+	)
+	if strings.Contains(script, "mark-connection") {
+		t.Error("ISP inbound rules must be opt-in")
+	}
+
+	// keeping inbound on the ISP uplinks: replies go back out the uplink they arrived on
+	script, err = MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan", ISPIface: "pppoe-out1, 192.168.100.1, lte1", KeepISPInbound: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, script,
+		`/routing table add name=wg-vps-isp1 fib comment="wgdash wg-vps: replies via pppoe-out1"`,
+		`/ip route add dst-address=0.0.0.0/0 gateway=pppoe-out1 routing-table=wg-vps-isp1`,
+		`chain=prerouting in-interface=pppoe-out1 connection-state=new action=mark-connection new-connection-mark="wg-vps-isp1" passthrough=yes`,
+		`chain=prerouting in-interface=!pppoe-out1 connection-mark="wg-vps-isp1" action=mark-routing new-routing-mark=wg-vps-isp1 passthrough=no`,
+		`chain=output connection-mark="wg-vps-isp1" action=mark-routing new-routing-mark=wg-vps-isp1`,
+		`connection-mark="wg-vps-isp1" action=accept place-before=[:pick [/ip firewall filter find where action=fasttrack-connection] 0]`,
+		`/routing table add name=wg-vps-isp2 fib comment="wgdash wg-vps: replies via lte1"`,
+		`# 192.168.100.1 is a gateway address`,
+	)
+	// the only main-table default routes are still the user's own
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "dst-address=0.0.0.0/0") && !strings.Contains(l, "routing-table=wg-vps-isp") {
+			t.Errorf("default route outside the reply tables: %s", l)
+		}
+	}
+
 	// without a known VPS address the script says what to fill in
 	script, _ = MikroTikScript(st, h, Env{WAN: "eth0"}, MikroTikOpts{Mode: "wan"})
 	contains(t, script, `replace <VPS_PUBLIC_IP>`, `/ip route add dst-address=<VPS_PUBLIC_IP>/32 gateway=pppoe-out1`)

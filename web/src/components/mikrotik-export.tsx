@@ -43,6 +43,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
     dmz_host: "",
     wan_list: "WAN",
     isp_iface: "pppoe-out1",
+    keep_isp_inbound: false,
   })
   const set = <K extends keyof typeof o>(k: K, v: (typeof o)[K]) => setO((x) => ({ ...x, [k]: v }))
   const [out, setOut] = React.useState<{ script: string; removal: string } | null>(null)
@@ -129,6 +130,15 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             <Input className="font-mono" value={o.wan_list} onChange={(e) => set("wan_list", e.target.value)} />
           </Field>
         </div>
+      )}
+
+      {o.mode === "wan" && (
+        <SwitchRow
+          title="Keep inbound on the ISP address working"
+          description="Connections that still arrive on your ISP uplink's own public address (for example while DNS moves to the VPS address) get their replies sent back out that uplink. Adds a routing table and connection marks per uplink. Uplinks given as a gateway address are skipped."
+        >
+          <Switch checked={o.keep_isp_inbound} onCheckedChange={(v) => set("keep_isp_inbound", v)} />
+        </SwitchRow>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -246,9 +256,9 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
                     ISP uplink.
                   </p>
                   <p>
-                    Rules that name {o.isp_iface} or its public address (src-nat, port forwards) do not apply to the
-                    tunnel: port forwards must match in-interface={o.iface} or the {o.wan_list} list. If the tunnel goes
-                    down, the router does not fall back to the ISP by itself.
+                    Port forwards that match your ISP's public address do not apply to the tunnel: the script creates
+                    the address list <code className="font-mono">wgdash-{o.iface}-public</code> to use in their place.
+                    If the tunnel goes down, the router does not fall back to the ISP by itself.
                   </p>
                 </AlertDescription>
               </>
