@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { QRCodeSVG } from "qrcode.react"
-import { CheckIcon, CopyIcon, KeyRoundIcon, LogOutIcon, SmartphoneIcon, Trash2Icon, XIcon } from "lucide-react"
+import { CheckIcon, KeyRoundIcon, LogOutIcon, SmartphoneIcon, Trash2Icon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
@@ -10,6 +10,7 @@ import { usePasswordPrompt } from "@/components/password-prompt"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { CopyButton } from "@/components/ui/copy-button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Dialog,
@@ -28,8 +29,6 @@ import { toList } from "@/lib/format"
 import { passkeysSupported, registerPasskey } from "@/lib/webauthn"
 
 const when = (ts: number) => (ts ? new Date(ts * 1000).toLocaleString() : "never")
-
-const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast.success("Copied to clipboard"))
 
 /** Runs a change that needs the password again; reports failures as a toast. */
 function useProtected() {
@@ -64,7 +63,7 @@ function PasswordCard() {
     onSuccess: () => setPw({ current: "", new: "" }),
   })
   return (
-    <Card>
+    <Card tone="sky">
       <form
         className="contents"
         onSubmit={(e) => {
@@ -98,7 +97,7 @@ function PasswordCard() {
           </Field>
         </CardContent>
         <CardFooter className="justify-end">
-          <Button type="submit" variant="outline" disabled={change.isPending || !pw.current || !pw.new}>
+          <Button type="submit" disabled={change.isPending || !pw.current || !pw.new}>
             Change password
           </Button>
         </CardFooter>
@@ -120,15 +119,13 @@ function RecoveryCodesDialog({ codes, onClose }: { codes: string[] | null; onClo
             other than this device.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg bg-muted p-4 font-mono text-sm">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg bg-foreground/[0.045] p-4 font-mono text-sm">
           {codes?.map((c) => (
             <span key={c}>{c}</span>
           ))}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => codes && copy(codes.join("\n"))}>
-            <CopyIcon /> Copy all
-          </Button>
+          <CopyButton variant="outline" label="Copy all" text={() => codes?.join("\n")} />
           <Button onClick={onClose}>I saved them</Button>
         </DialogFooter>
       </DialogContent>
@@ -168,7 +165,7 @@ function TwoFactorCard({ sec }: { sec: Security }) {
   }
 
   return (
-    <Card>
+    <Card tone="mint">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <SmartphoneIcon className="size-4" /> Two-factor codes
@@ -265,15 +262,7 @@ function TwoFactorCard({ sec }: { sec: Security }) {
                     <code className="font-mono text-sm text-foreground">
                       {setup.secret.replace(/(.{4})/g, "$1 ").trim()}
                     </code>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Copy the setup key"
-                      onClick={() => copy(setup.secret)}
-                    >
-                      <CopyIcon />
-                    </Button>
+                    <CopyButton variant="ghost" size="icon-sm" aria-label="Copy the setup key" text={setup.secret} />
                   </span>
                 </div>
               </>
@@ -320,7 +309,7 @@ function PasskeysCard({ sec }: { sec: Security }) {
   const usable = sec.passkeys.filter((p) => p.usable).length
 
   return (
-    <Card>
+    <Card tone="peach">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <KeyRoundIcon className="size-4" /> Passkeys
@@ -332,7 +321,7 @@ function PasskeysCard({ sec }: { sec: Security }) {
       </CardHeader>
       <CardContent className="grid gap-4">
         {sec.passkeys.length > 0 && (
-          <ul className="grid divide-y rounded-lg border text-sm">
+          <ul className="grid divide-y divide-foreground/[0.07] rounded-xl bg-background/60 text-sm">
             {sec.passkeys.map((p) => (
               <li key={p.id} className="flex items-center gap-3 px-3 py-2">
                 <div className="grid min-w-0 flex-1 gap-0.5">
@@ -483,7 +472,7 @@ function AccessCard({ state, sec }: { state: AppState; sec: Security }) {
   }
 
   return (
-    <Card>
+    <Card tone="sand">
       <form
         className="contents"
         onSubmit={(e) => {
@@ -571,8 +560,8 @@ function ActivityCard({ sec }: { sec: Security }) {
     success: "Every other session was signed out",
   })
   return (
-    <Card className="gap-0 pb-0">
-      <CardHeader className="flex flex-row items-start gap-4 border-b pb-4">
+    <Card tone="stone" className="gap-0 pb-0">
+      <CardHeader className="flex flex-row items-start gap-4 pb-4">
         <div className="grid flex-1 gap-1">
           <CardTitle>Sign-in activity</CardTitle>
           <CardDescription>Attempts to sign in, newest first. The last 100 are kept.</CardDescription>
@@ -595,7 +584,7 @@ function ActivityCard({ sec }: { sec: Security }) {
           <LogOutIcon /> Sign out everywhere else
         </Button>
       </CardHeader>
-      <CardContent className="px-0">
+      <CardContent className="px-0 sm:px-0">
         {sec.signins.length === 0 ? (
           <p className="px-6 py-8 text-center text-sm text-muted-foreground">Nothing recorded yet.</p>
         ) : (

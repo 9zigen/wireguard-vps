@@ -47,7 +47,7 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-svh items-center justify-center p-4">
-      <Card className="w-full max-w-sm">
+      <Card tone="sky" className="w-full max-w-sm">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-xl">
             <ShieldCheckIcon className="size-5" /> wgdash

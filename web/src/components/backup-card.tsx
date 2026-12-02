@@ -117,7 +117,7 @@ export function BackupCard() {
   }
 
   return (
-    <Card>
+    <Card tone="mint">
       <CardHeader>
         <CardTitle>Backup and restore</CardTitle>
         <CardDescription>

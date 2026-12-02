@@ -14,7 +14,7 @@ import { EgressBadge } from "@/pages/networks"
 
 function Code({ children }: { children: React.ReactNode }) {
   return (
-    <pre className="overflow-x-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed whitespace-pre">
+    <pre className="overflow-x-auto rounded-lg bg-foreground/[0.045] p-3 font-mono text-xs leading-relaxed whitespace-pre">
       {children}
     </pre>
   )
@@ -23,12 +23,27 @@ function Code({ children }: { children: React.ReactNode }) {
 export function RoutingPage({ state }: { state: AppState }) {
   const nets = state.networks
   const linked = (a: string, b: string) => state.links.some(([x, y]) => (x === a && y === b) || (x === b && y === a))
-  const setLinks = useApiMutation((links: [string, string][]) => api("PUT", "/api/links", { links }), {
-    success: "Links updated",
-  })
+  const setLinks = useApiMutation((links: [string, string][]) => api("PUT", "/api/links", { links }))
+  const nameOf = (id: string) => nets.find((n) => n.id === id)?.name ?? id
+  // A link changes who can reach whom, so say what just changed and keep it one click from undone.
   const toggleLink = (a: string, b: string, on: boolean) => {
-    const rest = state.links.filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)))
-    setLinks.mutate(on ? [...rest, [a, b]] : rest, { onError: (e) => toast.error(e.message) })
+    const before = state.links
+    const rest = before.filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)))
+    const fail = (e: Error) => toast.error(e.message)
+    setLinks.mutate(on ? [...rest, [a, b]] : rest, {
+      onError: fail,
+      onSuccess: () =>
+        toast.success(on ? `${nameOf(a)} and ${nameOf(b)} linked` : `${nameOf(a)} and ${nameOf(b)} unlinked`, {
+          description: on
+            ? "Peers in each network can now reach the other one."
+            : "Traffic between them is dropped from now on.",
+          duration: 10000,
+          action: {
+            label: "Undo",
+            onClick: () => setLinks.mutate(before, { onError: fail, onSuccess: () => toast.success("Links restored") }),
+          },
+        }),
+    })
   }
   const plan = usePlan()
 
@@ -36,7 +51,7 @@ export function RoutingPage({ state }: { state: AppState }) {
     <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
       <AccessMatrix state={state} />
 
-      <Card>
+      <Card tone="sky">
         <CardHeader>
           <CardTitle>Network links</CardTitle>
           <CardDescription>
@@ -47,7 +62,7 @@ export function RoutingPage({ state }: { state: AppState }) {
           {nets.length < 2 ? (
             <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
           ) : (
-            <Table>
+            <Table className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead />
@@ -86,7 +101,7 @@ export function RoutingPage({ state }: { state: AppState }) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card tone="mint">
         <CardHeader>
           <CardTitle>Traffic paths</CardTitle>
           <CardDescription>Where traffic from each network can go.</CardDescription>
@@ -105,7 +120,7 @@ export function RoutingPage({ state }: { state: AppState }) {
             return (
               <div
                 key={n.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:[overflow-wrap:anywhere] [&_[data-slot=badge]]:whitespace-normal"
+                className="flex flex-wrap items-center gap-2 rounded-xl bg-background/60 p-3 text-sm [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:[overflow-wrap:anywhere] [&_[data-slot=badge]]:whitespace-normal"
               >
                 <span className="font-medium">{n.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">{n.cidr}</span>
@@ -139,7 +154,7 @@ export function RoutingPage({ state }: { state: AppState }) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card tone="stone">
         <CardHeader>
           <CardTitle>Applied plan</CardTitle>
           <CardDescription>

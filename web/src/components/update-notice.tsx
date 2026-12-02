@@ -1,11 +1,12 @@
 import * as React from "react"
-import { ArrowUpCircleIcon, CopyIcon, DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react"
+import { ArrowUpCircleIcon, DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/markdown"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { CopyButton } from "@/components/ui/copy-button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Dialog,
@@ -42,16 +43,10 @@ function write(key: string, value: string) {
 function CommandLine() {
   return (
     <span className="inline-flex items-center gap-1 align-middle">
-      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{UPDATE_COMMAND}</code>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Copy the update command"
-        onClick={() => navigator.clipboard.writeText(UPDATE_COMMAND).then(() => toast.success("Copied to clipboard"))}
-      >
-        <CopyIcon />
-      </Button>
+      <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs text-foreground">
+        {UPDATE_COMMAND}
+      </code>
+      <CopyButton variant="ghost" size="icon-sm" aria-label="Copy the update command" text={UPDATE_COMMAND} />
     </span>
   )
 }
@@ -94,7 +89,7 @@ function ReleaseNotesDialog({
           <p className="text-sm text-muted-foreground">No release notes were published for this version.</p>
         )}
         {latest && (
-          <p className="rounded-lg border bg-muted/40 p-3 text-sm leading-relaxed">
+          <p className="rounded-xl bg-foreground/[0.04] p-3 text-sm leading-relaxed">
             To update, run <CommandLine /> on the VPS. It verifies the download, replaces the binary and restarts the
             service; peers stay connected and your configuration is kept.
           </p>
@@ -205,7 +200,7 @@ export function UpdateCard({ update }: { update: UpdateInfo }) {
   // no release published yet is not a fault worth a red line
   const quietError = /\b404\b/.test(update.error)
   return (
-    <Card>
+    <Card tone="sand">
       <CardHeader>
         <CardTitle>Software</CardTitle>
         <CardDescription>

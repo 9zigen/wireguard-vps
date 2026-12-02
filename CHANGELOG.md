@@ -1,15 +1,28 @@
 # Changelog
 
-Notes for each release of wgdash. The dashboard shows the section for a new version before you
-update, and the section for the running version afterwards.
+Release notes for wgdash. The dashboard shows a new version's section before you update, and the
+running version's section afterward.
 
 ## v0.1.8
 
-- **Host tab: protect the VPS itself.** An optional host firewall drops every new connection except SSH, WireGuard, the dashboard and the ports you open, and shows which listening services it would close before you apply it. `sudo wgdash firewall off` is the way back in from the console.
-- **Slow down SSH guessing**: addresses that open too many new SSH connections are dropped.
-- **Kernel network hardening**: no ICMP redirects or source routing, SYN cookies on.
-- **Host audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart and the dashboard sign-in, with the command to fix each finding.
+- **Host tab: protect the VPS itself.** An optional host firewall drops every new connection except SSH, WireGuard, the dashboard and the ports you open. Before you apply it, it shows which listening services it would close. `sudo wgdash firewall off` is the way back in from the console.
+- The Host tab can also slow down SSH guessing, dropping addresses that open too many new SSH connections, and harden the kernel's network settings: no ICMP redirects or source routing, SYN cookies on.
+- **Host audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart and the dashboard sign-in, and gives the command to fix each finding.
 - **Tighter service sandbox.** The systemd unit restricts system calls, address families and devices. Run the installer again to get the new unit; `wgdash update` replaces only the binary.
+- **Simpler peer form.** For a phone, laptop or server the form shows just the name, network and routing. LAN, public IP and advanced settings wait behind "More options", and the buttons stay in view at the bottom of long forms. A missing peer name is explained next to the field.
+- **See the peer connect.** The config dialog shows "Waiting for the first handshake", then switches to "Connected" with the client's address as soon as the device comes online. The connection line turns green when the device connects and amber when it is stuck, and the peer's status turns into a check the first time it connects. If nothing arrives within 45 seconds, the dialog lists what to check: the endpoint, the UDP port in your provider's firewall, the tunnel switch and the device clock, with a link to Troubleshooting.
+- Clearer peer status. Online, idle, never connected and disabled each have their own marker, and the labels take their state colour (green online, amber idle). Idle peers show when they were last seen, peers that never connected show no traffic numbers, and the "Peers online" card shows every peer's status at a glance.
+- **Quicker peer list.** Click a peer's name to edit it, press <kbd>N</kbd> to add a peer and <kbd>/</kbd> to search. A search that finds nothing offers to show all peers again. The current speed is always shown under the transfer totals, so rows no longer change height as traffic starts and stops.
+- Adding a network works like adding a peer: pick what it is for, then fill in the details. Interface, MTU, IPv6 subnet and client DNS wait behind "More options", which shows their current values.
+- Scenario buttons share one style. When a peer already holds the public IPv4, the home-router scenario says so instead of showing a disabled button.
+- **Safer changes.** Closing the peer or network form with unsaved input asks first, and so does disabling a peer that receives public addresses. Enabling or disabling a peer can be undone from its notification. Linking or unlinking two networks says what changed and can be undone the same way.
+- **Weightier deletes.** Deleting a peer says it cannot be undone and whether the peer is connected right now. Routers and sites that carry public addresses or LANs ask you to type their name. Deleting a network that still has peers lists them and asks you to type its name. Rotating keys is marked as destructive.
+- **Safer Settings.** Each card saves only its own fields. Save is enabled only after a change and Discard undoes it, and unsaved edits survive switching tabs. Changing the public endpoint first explains that existing client configs keep using the old address.
+- The header shows when the configuration was last applied ("Applied 2m ago"). Changes still apply on their own. It turns into a red "Apply failed – retry" only when the last apply had errors, and the error notice has a Retry button too.
+- **Better on phones and mid-size screens.** On a phone, peers are listed as compact rows with status, the QR button and actions in view, instead of a table that scrolled sideways, and networks are compact rows with their actions in reach. The tab bar shows short labels under the icons, icon buttons are larger on touch screens, several setup notices fold into one strip with a count, and the stat cards take less room. Panels leave more width for their content, and code blocks and tags stand out on the coloured panels. Between phone and wide desktop the peer list stays compact, and the table folds the network and address under the peer name so the config and actions buttons are always in view.
+- **A softer, calmer look.** Panels are told apart by soft pastel fills instead of borders and shadows. The stat cards, scenarios, settings and dialog sections each have their own tone, notices are filled tints, and nothing is boxed inside a box. Copy buttons answer in place with "Copied" instead of a notification in the corner.
+- Colour is used where it means something. The top navigation marks the current page with a violet tint and keyboard focus with a solid violet fill, without an outline.
+- Easier to read and use with a keyboard or screen reader. Dimmed text is easier to read in both themes, text fields, checkboxes and switches have clearly visible edges, and keyboard focus is clearly visible in both themes, including on delete buttons. Every form field is labelled for screen readers.
 
 ## v0.1.7
 

@@ -2,7 +2,7 @@ import * as React from "react"
 import { QRCodeSVG } from "qrcode.react"
 import {
   ArrowLeftIcon,
-  CopyIcon,
+  CircleCheckIcon,
   DownloadIcon,
   GlobeIcon,
   HouseIcon,
@@ -14,11 +14,14 @@ import {
 import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
-import { Field, SwitchRow } from "@/components/field"
+import { Field, MoreToggle, SwitchRow } from "@/components/field"
 import { MikroTikExport } from "@/components/mikrotik-export"
+import { peerState, seenText, StatusDot } from "@/components/peer-status"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { CopyButton } from "@/components/ui/copy-button"
+import { type CardTone, TONE_CYCLE, toneClass } from "@/components/ui/card"
 import { CodeBlock } from "@/components/ui/code-block"
 import {
   Dialog,
@@ -34,7 +37,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { api, type AppState, type Peer, type Routing, useApiMutation } from "@/lib/api"
+import { api, type AppState, type Peer, type Routing, useApiMutation, useStatus } from "@/lib/api"
 import { toList } from "@/lib/format"
 import { defaultNetworkFor, isV6, PEER_TEMPLATES, type PeerTemplate, type PeerTemplateId } from "@/lib/templates"
 import { cn } from "@/lib/utils"
@@ -72,28 +75,36 @@ export function PeerDialogProvider({ state, children }: { state: AppState; child
 // ----------------------------------------------------------------------------- layout helpers
 
 function Section({
+  id,
   icon: Icon,
   title,
   description,
   action,
   children,
   muted,
+  tone = "stone",
 }: {
+  /** Id of the heading, for a control the section's title labels. */
+  id?: string
   icon: LucideIcon
   title: string
   description?: React.ReactNode
   action?: React.ReactNode
   children?: React.ReactNode
   muted?: boolean
+  /** Each section has its own soft fill, so the form reads as distinct blocks without borders. */
+  tone?: CardTone
 }) {
   return (
-    <section className={cn("grid gap-4 rounded-xl border p-4", muted && "bg-muted/30")}>
+    <section className={cn("grid gap-4 rounded-2xl p-4", toneClass[muted ? "stone" : tone])}>
       <div className="flex items-start gap-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-background/70 text-foreground/70">
           <Icon className="size-4" />
         </div>
         <div className="grid flex-1 gap-0.5">
-          <h3 className="text-sm leading-8 font-semibold">{title}</h3>
+          <h3 id={id} className="text-sm leading-8 font-semibold">
+            {title}
+          </h3>
           {description && <p className="-mt-1.5 text-xs leading-relaxed text-muted-foreground">{description}</p>}
         </div>
         {action}
@@ -114,17 +125,18 @@ function primaryIPv4Holder(state: AppState, except?: string) {
 function TemplatePicker({ onPick, ipv4Holder }: { onPick: (t: PeerTemplate) => void; ipv4Holder?: string }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      {PEER_TEMPLATES.map((t) => (
+      {PEER_TEMPLATES.map((t, i) => (
         <button
           key={t.id}
           type="button"
           onClick={() => onPick(t)}
           className={cn(
-            "group flex items-start gap-3 rounded-xl border p-4 text-left transition-colors outline-none hover:border-primary/50 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50",
+            "group flex items-start gap-3 rounded-2xl p-4 text-left transition-[filter] outline-none hover:brightness-[0.97] focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-125",
+            toneClass[TONE_CYCLE[i % TONE_CYCLE.length]],
             t.id === "custom" && "sm:col-span-2",
           )}
         >
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/5 text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/80 text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
             <t.icon className="size-4.5" />
           </div>
           <div className="grid gap-1">
@@ -186,8 +198,40 @@ function PeerDialog({
     public_key: "",
   })
   const [f, setF] = React.useState(() => fromTemplate(initialTemplate))
+  // what the form held when it was opened or a role was picked, to notice unsaved input
+  const [pristine, setPristine] = React.useState(f)
+  const dirty = step === "form" && JSON.stringify(f) !== JSON.stringify(pristine)
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }))
   const [err, setErr] = React.useState("")
+  const [nameErr, setNameErr] = React.useState("")
+  const nameRef = React.useRef<HTMLInputElement>(null)
+  const errRef = React.useRef<HTMLDivElement>(null)
+  // a server error lands at the end of a possibly long form: bring it into view
+  React.useEffect(() => {
+    if (err) errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+  }, [err])
+
+  // A phone, laptop or server needs a name, a network and its routing; the router-only
+  // sections wait behind "More options" unless the peer already uses them.
+  const simpleRole = (t?: PeerTemplate) =>
+    peer
+      ? !peer.routed_subnets.length && !peer.public_prefixes.length && !peer.public_ipv4
+      : t?.id === "device" || t?.id === "server"
+  const [more, setMore] = React.useState(() => !simpleRole(initialTemplate))
+
+  const close = async () => {
+    if (
+      dirty &&
+      !(await confirm({
+        title: peer ? `Discard changes to ${peer.name}?` : "Discard this peer?",
+        description: "What you entered in the form is lost.",
+        confirm: "Discard",
+        destructive: true,
+      }))
+    )
+      return
+    onClose()
+  }
 
   const net = state.networks.find((n) => n.id === f.network_id)
   const exitPeer = net?.egress === "peer" ? state.peers.find((p) => p.id === net.exit_peer_id) : undefined
@@ -255,6 +299,11 @@ function PeerDialog({
   // ask before it is saved, and say exactly what will be reachable.
   const submit = async () => {
     setErr("")
+    if (!f.name.trim()) {
+      setNameErr("Give the peer a name, e.g. the device it runs on.")
+      nameRef.current?.focus()
+      return
+    }
     const pub4 = publicAllowed ? f.public_ipv4 : ""
     const prefixes = publicAllowed ? toList(f.public_prefixes) : []
     const newPrefixes = prefixes.filter((p) => !peer?.public_prefixes.includes(p))
@@ -303,15 +352,18 @@ function PeerDialog({
 
   const lanSection = (
     <Section
+      id="peer-lan-title"
       icon={HouseIcon}
+      tone="mint"
       title="LAN behind this peer"
       description="For routers and site gateways: subnets the VPS routes to this peer and shares with every peer that can reach it."
     >
       <Textarea
+        aria-labelledby="peer-lan-title"
         className="min-h-12 font-mono text-xs"
         value={f.routed_subnets}
         onChange={(e) => set("routed_subnets", e.target.value)}
-        placeholder="192.168.1.0/24, fd00:1::/64"
+        placeholder="e.g. 192.168.1.0/24, fd00:1::/64"
       />
       {lanSubnets.length > 0 && (
         <div className="grid gap-2">
@@ -344,7 +396,7 @@ function PeerDialog({
         : `The network “${net?.name}” has no internet egress.`
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && void close()}>
       <DialogContent className="max-h-[94vh] gap-5 overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -380,8 +432,11 @@ function PeerDialog({
           <TemplatePicker
             ipv4Holder={ipv4Holder?.name}
             onPick={(t) => {
+              const next = fromTemplate(t)
               setTemplate(t)
-              setF(fromTemplate(t))
+              setF(next)
+              setPristine(next)
+              setMore(!simpleRole(t))
               setStep("form")
             }}
           />
@@ -389,6 +444,7 @@ function PeerDialog({
           <form
             id="peer-form"
             className="grid gap-4"
+            noValidate
             onSubmit={(e) => {
               e.preventDefault()
               void submit()
@@ -398,17 +454,27 @@ function PeerDialog({
               <Field label="Name" htmlFor="p-name">
                 <Input
                   id="p-name"
+                  ref={nameRef}
                   value={f.name}
-                  onChange={(e) => set("name", e.target.value)}
-                  required
+                  onChange={(e) => {
+                    set("name", e.target.value)
+                    setNameErr("")
+                  }}
+                  aria-invalid={!!nameErr || undefined}
+                  aria-describedby={nameErr ? "p-name-err" : undefined}
                   maxLength={64}
                   autoFocus
-                  placeholder={template?.id === "home" ? "home-router" : template?.id === "site" ? "office" : "phone"}
+                  placeholder={`e.g. ${template?.id === "home" ? "home-router" : template?.id === "site" ? "office" : template?.id === "server" ? "nas" : "phone"}`}
                 />
+                {nameErr && (
+                  <p id="p-name-err" className="text-xs text-destructive-text">
+                    {nameErr}
+                  </p>
+                )}
               </Field>
-              <Field label="Network">
+              <Field label="Network" htmlFor="p-network">
                 <Select value={f.network_id} onValueChange={(v) => set("network_id", v)}>
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="p-network" className="w-full">
                     <SelectValue placeholder="Choose…" />
                   </SelectTrigger>
                   <SelectContent>
@@ -434,11 +500,12 @@ function PeerDialog({
             {/* ---------------------------------------------------------- internet & routing */}
             <Section
               icon={WaypointsIcon}
+              tone="sky"
               title="Internet & routing"
               description={egressText}
               action={
                 <Switch
-                  aria-label="Internet through the VPN"
+                  aria-label="Internet & routing: internet through the VPN"
                   checked={internetOn}
                   disabled={!netHasInternet || isExit}
                   onCheckedChange={setInternet}
@@ -476,153 +543,172 @@ function PeerDialog({
                     className="min-h-12 font-mono text-xs"
                     value={f.client_allowed_ips}
                     onChange={(e) => set("client_allowed_ips", e.target.value)}
-                    placeholder="192.168.50.0/24, 10.0.0.0/8"
+                    placeholder="e.g. 192.168.50.0/24, 10.0.0.0/8"
                   />
                 </Field>
               )}
             </Section>
 
-            {!lanFirst && lanSection}
+            <MoreToggle
+              open={more}
+              onToggle={() => setMore((m) => !m)}
+              controls="peer-more"
+              summary="LAN behind this peer, public IP passthrough, keepalive, DNS, your own key and notes."
+            />
 
-            {/* ---------------------------------------------------------- public IP */}
-            <Section
-              icon={GlobeIcon}
-              title="Public IP passthrough"
-              muted={!publicAllowed}
-              description={
-                publicAllowed
-                  ? "Give this peer the VPS's public addresses – like a static IP line delivered to your home."
-                  : isExit
-                    ? "Not available for exit nodes."
-                    : "Only available in networks with VPS NAT egress."
-              }
-            >
-              {publicAllowed && (
-                <>
-                  <SwitchRow
-                    title="Forward the VPS public IPv4"
-                    description={
-                      <>
-                        All inbound traffic to this address goes to the peer, and its outbound traffic leaves from it.
-                        Stays on the VPS:{" "}
-                        <span className="font-mono">
-                          {[
-                            ...state.settings.keep_tcp.map((p) => `tcp/${p}`),
-                            ...state.settings.keep_udp.map((p) => `udp/${p}`),
-                          ].join(", ") || "nothing"}
-                        </span>
-                        .
-                      </>
-                    }
-                  >
-                    <Switch
-                      checked={f.public_ipv4 !== ""}
-                      onCheckedChange={setPublic4}
-                      disabled={!!ipv4Holder && wan4.length <= 1 && f.public_ipv4 === ""}
-                    />
-                  </SwitchRow>
-                  {ipv4Holder && wan4.length <= 1 && (
-                    <p className="-mt-2 text-xs leading-relaxed text-warning-text">
-                      {state.settings.wan_addr4 || "The public IPv4"} is already forwarded to {ipv4Holder.name}. Turn it
-                      off there first – an address can only go to one peer.
-                    </p>
+            <div id="peer-more" className="contents">
+              {more && !lanFirst && lanSection}
+
+              {/* ---------------------------------------------------------- public IP */}
+              {more && (
+                <Section
+                  icon={GlobeIcon}
+                  tone="peach"
+                  title="Public IP passthrough"
+                  muted={!publicAllowed}
+                  description={
+                    publicAllowed
+                      ? "Give this peer the VPS's public addresses – like a static IP line delivered to your home."
+                      : isExit
+                        ? "Not available for exit nodes."
+                        : "Only available in networks with VPS NAT egress."
+                  }
+                >
+                  {publicAllowed && (
+                    <>
+                      <SwitchRow
+                        title="Forward the VPS public IPv4"
+                        description={
+                          <>
+                            All inbound traffic to this address goes to the peer, and its outbound traffic leaves from
+                            it. Stays on the VPS:{" "}
+                            <span className="font-mono">
+                              {[
+                                ...state.settings.keep_tcp.map((p) => `tcp/${p}`),
+                                ...state.settings.keep_udp.map((p) => `udp/${p}`),
+                              ].join(", ") || "nothing"}
+                            </span>
+                            .
+                          </>
+                        }
+                      >
+                        <Switch
+                          checked={f.public_ipv4 !== ""}
+                          onCheckedChange={setPublic4}
+                          disabled={!!ipv4Holder && wan4.length <= 1 && f.public_ipv4 === ""}
+                        />
+                      </SwitchRow>
+                      {ipv4Holder && wan4.length <= 1 && (
+                        <p className="-mt-2 text-xs leading-relaxed text-warning-text">
+                          {state.settings.wan_addr4 || "The public IPv4"} is already forwarded to {ipv4Holder.name}.
+                          Turn it off there first – an address can only go to one peer.
+                        </p>
+                      )}
+                      {f.public_ipv4 !== "" && wan4.length > 1 && (
+                        <Field label="Address">
+                          <Select value={f.public_ipv4} onValueChange={(v) => set("public_ipv4", v)}>
+                            <SelectTrigger className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="auto">Primary ({state.settings.wan_addr4 || "none"})</SelectItem>
+                              {wan4.map((a) => (
+                                <SelectItem key={a} value={a}>
+                                  {a}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+                      {f.public_ipv4 === "auto" && wan4.length <= 1 && (
+                        <p className="-mt-2 text-xs text-muted-foreground">
+                          Forwarding{" "}
+                          <span className="font-mono text-foreground">{state.settings.wan_addr4 || "—"}</span>
+                        </p>
+                      )}
+                      <Field
+                        label="Routed public prefixes (IPv6, or extra IPv4)"
+                        hint={
+                          <>
+                            Routed without NAT; inbound connections allowed. Use a prefix your provider <b>routes</b> to
+                            the VPS (e.g. a /56 or /48), then delegate it to your LAN on the router.
+                            {wan6.length > 0 && (
+                              <>
+                                {" "}
+                                On-link on the VPS: <span className="font-mono">{wan6.join(", ")}</span>.
+                              </>
+                            )}
+                          </>
+                        }
+                      >
+                        <Textarea
+                          className="min-h-12 font-mono text-xs"
+                          value={f.public_prefixes}
+                          onChange={(e) => setPrefixes(e.target.value)}
+                          placeholder="e.g. 2001:db8:abcd::/56"
+                        />
+                      </Field>
+                    </>
                   )}
-                  {f.public_ipv4 !== "" && wan4.length > 1 && (
-                    <Field label="Address">
-                      <Select value={f.public_ipv4} onValueChange={(v) => set("public_ipv4", v)}>
-                        <SelectTrigger className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="auto">Primary ({state.settings.wan_addr4 || "none"})</SelectItem>
-                          {wan4.map((a) => (
-                            <SelectItem key={a} value={a}>
-                              {a}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                </Section>
+              )}
+
+              {/* ---------------------------------------------------------- advanced */}
+              {more && (
+                <Section icon={SettingsIcon} title="Advanced">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Persistent keepalive (s)" hint="0 disables. 25 keeps NAT mappings open.">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={3600}
+                        value={f.keepalive}
+                        onChange={(e) => set("keepalive", e.target.value)}
+                      />
+                    </Field>
+                    <Field label="DNS override" hint="Empty uses the network or server default.">
+                      <Input
+                        value={f.dns}
+                        onChange={(e) => set("dns", e.target.value)}
+                        placeholder={state.settings.default_dns ? `default: ${state.settings.default_dns}` : "default"}
+                      />
+                    </Field>
+                  </div>
+                  {!peer && (
+                    <Field
+                      label="Public key (optional)"
+                      hint="Bring your own key – the private key never leaves the device."
+                    >
+                      <Input
+                        className="font-mono text-xs"
+                        value={f.public_key}
+                        onChange={(e) => set("public_key", e.target.value)}
+                        placeholder="leave empty to generate a key pair"
+                      />
                     </Field>
                   )}
-                  {f.public_ipv4 === "auto" && wan4.length <= 1 && (
-                    <p className="-mt-2 text-xs text-muted-foreground">
-                      Forwarding <span className="font-mono text-foreground">{state.settings.wan_addr4 || "—"}</span>
-                    </p>
-                  )}
-                  <Field
-                    label="Routed public prefixes (IPv6, or extra IPv4)"
-                    hint={
-                      <>
-                        Routed without NAT; inbound connections allowed. Use a prefix your provider <b>routes</b> to the
-                        VPS (e.g. a /56 or /48), then delegate it to your LAN on the router.
-                        {wan6.length > 0 && (
-                          <>
-                            {" "}
-                            On-link on the VPS: <span className="font-mono">{wan6.join(", ")}</span>.
-                          </>
-                        )}
-                      </>
-                    }
-                  >
-                    <Textarea
-                      className="min-h-12 font-mono text-xs"
-                      value={f.public_prefixes}
-                      onChange={(e) => setPrefixes(e.target.value)}
-                      placeholder="2001:db8:42::/56"
-                    />
+                  <Field label="Notes">
+                    <Input value={f.notes} onChange={(e) => set("notes", e.target.value)} maxLength={500} />
                   </Field>
-                </>
+                  {peer && (
+                    <div className="grid gap-1 rounded-lg bg-background/70 p-3 text-xs">
+                      <div>
+                        <span className="text-muted-foreground">Server AllowedIPs: </span>
+                        <span className="font-mono">{peer.server_allowed_ips.join(", ")}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground">Client AllowedIPs: </span>
+                        <span className="font-mono">{peer.client_allowed_ips_effective.join(", ")}</span>
+                      </div>
+                    </div>
+                  )}
+                </Section>
               )}
-            </Section>
-
-            {/* ---------------------------------------------------------- advanced */}
-            <Section icon={SettingsIcon} title="Advanced">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Persistent keepalive (s)" hint="0 disables. 25 keeps NAT mappings open.">
-                  <Input
-                    type="number"
-                    min={0}
-                    max={3600}
-                    value={f.keepalive}
-                    onChange={(e) => set("keepalive", e.target.value)}
-                  />
-                </Field>
-                <Field label="DNS override" hint="Empty uses the network or server default.">
-                  <Input value={f.dns} onChange={(e) => set("dns", e.target.value)} placeholder="1.1.1.1" />
-                </Field>
-              </div>
-              {!peer && (
-                <Field
-                  label="Public key (optional)"
-                  hint="Bring your own key – the private key never leaves the device."
-                >
-                  <Input
-                    className="font-mono text-xs"
-                    value={f.public_key}
-                    onChange={(e) => set("public_key", e.target.value)}
-                    placeholder="leave empty to generate a key pair"
-                  />
-                </Field>
-              )}
-              <Field label="Notes">
-                <Input value={f.notes} onChange={(e) => set("notes", e.target.value)} maxLength={500} />
-              </Field>
-              {peer && (
-                <div className="grid gap-1 rounded-lg bg-muted/50 p-3 text-xs">
-                  <div>
-                    <span className="text-muted-foreground">Server AllowedIPs: </span>
-                    <span className="font-mono">{peer.server_allowed_ips.join(", ")}</span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Client AllowedIPs: </span>
-                    <span className="font-mono">{peer.client_allowed_ips_effective.join(", ")}</span>
-                  </div>
-                </div>
-              )}
-            </Section>
+            </div>
 
             {err && (
-              <Alert variant="destructive">
+              <Alert ref={errRef} variant="destructive">
                 <AlertDescription>{err}</AlertDescription>
               </Alert>
             )}
@@ -630,8 +716,8 @@ function PeerDialog({
         )}
 
         {step === "form" && (
-          <DialogFooter>
-            <Button variant="outline" onClick={onClose}>
+          <DialogFooter sticky>
+            <Button variant="outline" onClick={() => void close()}>
               Cancel
             </Button>
             <Button type="submit" form="peer-form" disabled={save.isPending}>
@@ -645,6 +731,114 @@ function PeerDialog({
 }
 
 // ----------------------------------------------------------------------------- config dialog
+
+/**
+ * Live connection state for the peer whose config is open, so setting up a device ends with
+ * "connected" instead of a silent QR code.
+ */
+// After this long without a first handshake, the line opens a short checklist of the usual causes.
+const STUCK_AFTER_MS = 45_000
+
+function ConnectionLine({
+  peer,
+  host,
+  port,
+  onDone,
+}: {
+  peer: Peer
+  host?: string
+  port?: number
+  onDone: () => void
+}) {
+  const { data: status } = useStatus(true)
+  const st = peerState(peer, status)
+  const s = status?.peers[peer.public_key]
+  const waiting = peer.enabled && !s?.handshake
+  const [stuck, setStuck] = React.useState(false)
+  React.useEffect(() => {
+    if (!waiting) return setStuck(false)
+    const t = setTimeout(() => setStuck(true), STUCK_AFTER_MS)
+    return () => clearTimeout(t)
+  }, [waiting])
+  const endpoint = host && port ? `${host}:${port}` : undefined
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn(
+        "grid gap-2 rounded-xl bg-foreground/[0.04] px-3 py-2 text-sm transition-colors duration-300",
+        // the box takes the colour of where the connection stands: green once connected, amber when stuck
+        st.tone === "on" && "bg-success/15",
+        stuck && waiting && status && "bg-warning/15",
+      )}
+    >
+      <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+        {/* the moment the device first connects, the dot becomes a check that pops in once */}
+        {st.tone === "on" ? (
+          <CircleCheckIcon className="size-4 text-success-text motion-safe:animate-in motion-safe:duration-500 motion-safe:zoom-in-50 motion-safe:fade-in" />
+        ) : (
+          <StatusDot tone={st.tone} />
+        )}
+        <span
+          className={cn(
+            "font-medium",
+            st.tone === "on" && "text-success-text",
+            stuck && waiting && status && "text-warning-text",
+          )}
+        >
+          {!status
+            ? "Checking…"
+            : waiting
+              ? stuck
+                ? "Still no handshake"
+                : "Waiting for the first handshake"
+              : st.tone === "on"
+                ? "Connected"
+                : st.label}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {status && waiting
+            ? stuck
+              ? "Check these, in order:"
+              : "Import the config on the device and switch the tunnel on."
+            : s?.handshake
+              ? `${seenText(peer, status)}${s.endpoint ? ` from ${s.endpoint}` : ""}`
+              : null}
+        </span>
+        {st.tone === "on" && (
+          <Button size="sm" className="ml-auto h-7" onClick={onDone}>
+            Done
+          </Button>
+        )}
+      </div>
+      {status && waiting && stuck && (
+        <ol className="ml-5 list-decimal space-y-1 pb-1 text-xs text-muted-foreground marker:text-muted-foreground">
+          <li>
+            The device can reach{" "}
+            {endpoint ? <span className="font-mono text-foreground">{endpoint}</span> : "the server's public endpoint"}{" "}
+            – it is the Endpoint line in the config.
+          </li>
+          <li>
+            <span className="font-mono text-foreground">udp/{port ?? "<port>"}</span> is open in your provider's
+            firewall or security group, not only on the host.
+          </li>
+          <li>The tunnel is switched on in the WireGuard app, and the device's clock is correct.</li>
+          <li>
+            Still stuck?{" "}
+            <a
+              className="link"
+              href="https://github.com/9zigen/wireguard-vps#troubleshooting"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Troubleshooting
+            </a>
+          </li>
+        </ol>
+      )}
+    </div>
+  )
+}
 
 function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState; onClose: () => void }) {
   const [conf, setConf] = React.useState<string | null>(null)
@@ -667,6 +861,12 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
                 : "Import into the device's WireGuard client."}
           </DialogDescription>
         </DialogHeader>
+        <ConnectionLine
+          peer={peer}
+          host={state?.settings.endpoint}
+          port={state?.networks.find((n) => n.id === peer.network_id)?.port}
+          onDone={onClose}
+        />
         {!peer.has_private_key && (
           <Alert variant="warning">
             <AlertDescription>
@@ -713,14 +913,7 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
               </p>
             )}
             <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  if (conf) navigator.clipboard.writeText(conf).then(() => toast.success("Copied to clipboard"))
-                }}
-              >
-                <CopyIcon /> Copy
-              </Button>
+              <CopyButton variant="outline" text={() => conf ?? undefined} />
               <Button asChild>
                 <a href={`/api/peers/${peer.id}/config?download=1`}>
                   <DownloadIcon /> Download .conf

@@ -4,7 +4,15 @@ import { Building2Icon, CheckCircle2Icon, HouseIcon, MergeIcon, PlusIcon } from 
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  type CardTone,
+} from "@/components/ui/card"
 import type { AppState } from "@/lib/api"
 import type { NetworkTemplateId } from "@/lib/templates"
 
@@ -15,7 +23,9 @@ function Scenario({
   steps,
   status,
   children,
+  tone,
 }: {
+  tone: CardTone
   icon: React.ElementType
   title: string
   description: string
@@ -24,7 +34,7 @@ function Scenario({
   children: React.ReactNode
 }) {
   return (
-    <Card className="gap-4">
+    <Card tone={tone} className="gap-4">
       <CardHeader>
         <div className="mb-1 flex items-center justify-between">
           <div className="flex size-9 items-center justify-center rounded-lg bg-primary/5 text-primary">
@@ -39,7 +49,7 @@ function Scenario({
         <ol className="grid gap-2 text-sm">
           {steps.map((s, i) => (
             <li key={i} className="flex gap-2.5">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background/70 text-xs font-medium text-foreground/70">
                 {i + 1}
               </span>
               <span className="leading-5 text-muted-foreground">{s}</span>
@@ -81,6 +91,7 @@ export function Scenarios({ state, onNewNetwork }: { state: AppState; onNewNetwo
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <Scenario
+        tone="peach"
         icon={HouseIcon}
         title="Home router with a static IP"
         description="Your home router takes over the VPS's public IPv4 – every port – and gets a routed public IPv6 prefix. Real client IPs, no IPv6 NAT."
@@ -91,17 +102,21 @@ export function Scenarios({ state, onNewNetwork }: { state: AppState; onNewNetwo
           "Delegate the IPv6 prefix to your LAN and allow the ports in your provider's firewall.",
         ]}
       >
-        {needNat || (
-          <Button
-            onClick={() => dialogs.open({ template: "home", networkId: natNet!.id })}
-            disabled={!!home && !!home.public_ipv4}
-          >
-            <PlusIcon /> Add home router
-          </Button>
-        )}
+        {needNat ||
+          (home?.public_ipv4 ? (
+            // only one peer can hold the VPS's public IPv4, so say who has it instead of a dead button
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              <span className="text-foreground">{home.name}</span> holds the public IPv4 – only one peer can.
+            </p>
+          ) : (
+            <Button variant="outline" onClick={() => dialogs.open({ template: "home", networkId: natNet!.id })}>
+              <PlusIcon /> Add home router
+            </Button>
+          ))}
       </Scenario>
 
       <Scenario
+        tone="mint"
         icon={Building2Icon}
         title="Bridge LANs, no internet"
         description="Two or more sites reach each other's LANs through the VPS, routed without NAT. Nothing in the bridge reaches the internet."
@@ -113,17 +128,18 @@ export function Scenarios({ state, onNewNetwork }: { state: AppState; onNewNetwo
         ]}
       >
         {bridgeNet ? (
-          <Button onClick={() => dialogs.open({ template: "site", networkId: bridgeNet.id })}>
-            <PlusIcon /> Add site to {bridgeNet.name}
+          <Button variant="outline" onClick={() => dialogs.open({ template: "site", networkId: bridgeNet.id })}>
+            <PlusIcon /> Add a site
           </Button>
         ) : (
-          <Button onClick={() => onNewNetwork("bridge")}>
+          <Button variant="outline" onClick={() => onNewNetwork("bridge")}>
             <PlusIcon /> Create bridge network
           </Button>
         )}
       </Scenario>
 
       <Scenario
+        tone="sky"
         icon={MergeIcon}
         title="Combination"
         description="A home router with the static IP plus bridged sites. The sites reach the home LAN and its public prefix, but not the internet."

@@ -1,13 +1,15 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
+  CheckIcon,
+  ChevronDownIcon,
   LaptopIcon,
+  Loader2Icon,
   LockIcon,
   ServerCogIcon,
   LogOutIcon,
   MoonIcon,
   NetworkIcon,
-  RefreshCwIcon,
   RouteIcon,
   SettingsIcon,
   ShieldCheckIcon,
@@ -24,6 +26,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTheme } from "@/hooks/use-theme"
 import { api, ApiError, useApiMutation, useAppState, useStatus } from "@/lib/api"
+import { ago } from "@/lib/format"
+import { cn } from "@/lib/utils"
 import { PeerDialogProvider } from "@/components/peer-dialog"
 import { ReleaseNotesProvider, UpdateBanner, UpdatePill } from "@/components/update-notice"
 import { LoginPage } from "@/pages/login"
@@ -110,6 +114,82 @@ function ThemeMenu() {
   )
 }
 
+// Edits reach the host on their own, so the header shows when that last happened. It only asks
+// for action when the last apply failed; re-applying by hand stays one click away either way.
+function SyncStatus({
+  last,
+  pending,
+  onApply,
+}: {
+  last: { errors: string[]; at: number }
+  pending: boolean
+  onApply: () => void
+}) {
+  const failed = last.errors.length > 0
+  const when = last.at ? ago(last.at, Math.floor(Date.now() / 1000)) : ""
+  const label = failed ? "Apply failed – retry" : last.at ? `Applied ${when}` : "Apply to host"
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant={failed ? "outline" : "ghost"}
+          size="sm"
+          className={cn(
+            "gap-1.5 px-2",
+            failed
+              ? "border-destructive/40 text-destructive-text hover:bg-destructive/10 hover:text-destructive-text"
+              : "font-normal text-muted-foreground",
+          )}
+          disabled={pending}
+          onClick={onApply}
+        >
+          {pending ? (
+            <Loader2Icon className="animate-spin" />
+          ) : failed ? (
+            <TriangleAlertIcon />
+          ) : (
+            <CheckIcon className="text-success" />
+          )}
+          <span className="sr-only sm:not-sr-only">{pending ? "Applying…" : label}</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">
+        {failed
+          ? "The last apply to the host had errors. Click to try again."
+          : "Changes apply to the host automatically. Click to write the configuration again, e.g. after editing the host by hand."}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+// On a phone, several setup notices would push the page's own content below the fold: there they
+// fold into one strip with a count until opened. Wider screens show them as they are.
+function Notices({ count, children }: { count: number; children: React.ReactNode }) {
+  const [open, setOpen] = React.useState(false)
+  if (!count) return null
+  const folded = count > 1 && !open
+  return (
+    <>
+      {count > 1 && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="notices"
+          onClick={() => setOpen((o) => !o)}
+          className="flex items-center gap-2 rounded-xl bg-warning/15 px-4 py-2.5 text-left text-sm font-medium text-warning-text outline-none focus-visible:ring-2 focus-visible:ring-ring sm:hidden"
+        >
+          <TriangleAlertIcon className="size-4 shrink-0" />
+          <span className="flex-1">{count} notices about this server</span>
+          <ChevronDownIcon className={cn("size-4 transition-transform", open && "rotate-180")} />
+        </button>
+      )}
+      <div id="notices" className={cn("grid gap-4", folded && "max-sm:hidden")}>
+        {children}
+      </div>
+    </>
+  )
+}
+
 export default function App() {
   const state = useAppState()
   const unauthorized = state.error instanceof ApiError && state.error.status === 401
@@ -147,7 +227,7 @@ export default function App() {
                   </div>
                   wgdash
                 </div>
-                <TabsList className="hidden lg:inline-flex">
+                <TabsList variant="nav" className="hidden lg:inline-flex">
                   {TABS.map((t) => (
                     <TabsTrigger key={t.id} value={t.id} className="px-3">
                       <t.icon /> {t.label}
@@ -165,19 +245,11 @@ export default function App() {
                     </TooltipTrigger>
                     <TooltipContent>Peer status refreshes every 5 seconds</TooltipContent>
                   </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="Re-apply configuration"
-                        onClick={() => reapply.mutate(undefined, { onError: (e) => toast.error(e.message) })}
-                      >
-                        <RefreshCwIcon className={reapply.isPending ? "animate-spin" : ""} />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Re-apply configuration to the host</TooltipContent>
-                  </Tooltip>
+                  <SyncStatus
+                    last={s.last_apply}
+                    pending={reapply.isPending}
+                    onApply={() => reapply.mutate(undefined, { onError: (e) => toast.error(e.message) })}
+                  />
                   <ThemeMenu />
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -199,10 +271,14 @@ export default function App() {
                 </div>
               </div>
               <div className="mx-auto w-full max-w-7xl px-4 pb-2 lg:hidden">
-                <TabsList className="w-full">
+                <TabsList variant="nav" className="h-auto w-full sm:h-9">
                   {TABS.map((t) => (
-                    <TabsTrigger key={t.id} value={t.id}>
-                      <t.icon /> <span className="sr-only sm:not-sr-only">{t.label}</span>
+                    <TabsTrigger
+                      key={t.id}
+                      value={t.id}
+                      className="min-w-0 flex-col gap-0.5 px-0 py-1.5 text-[11px] leading-none tracking-tight sm:flex-row sm:gap-1.5 sm:px-2 sm:py-1 sm:text-sm sm:tracking-normal"
+                    >
+                      <t.icon /> <span className="max-w-full truncate">{t.label}</span>
                     </TabsTrigger>
                   ))}
                 </TabsList>
@@ -210,40 +286,42 @@ export default function App() {
             </header>
 
             <main className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)] gap-4 px-4 py-6">
-              {s.dry_run && (
-                <Alert variant="warning">
-                  <TriangleAlertIcon />
-                  <AlertTitle>Dry-run mode</AlertTitle>
-                  <AlertDescription>Nothing is applied to the host (WGDASH_DRY_RUN=1).</AlertDescription>
-                </Alert>
-              )}
               <UpdateBanner update={s.update} />
-              {!s.settings.endpoint && (
-                <Alert variant="warning">
-                  <TriangleAlertIcon />
-                  <AlertTitle>No public endpoint set</AlertTitle>
-                  <AlertDescription>
-                    <p>
-                      Client configs point at a placeholder.{" "}
-                      <button className="link" onClick={() => setTab("settings")}>
-                        Set it in Settings
-                      </button>
-                      .
-                    </p>
-                  </AlertDescription>
-                </Alert>
-              )}
-              {s.warnings.length > 0 && (
-                <Alert variant="warning">
-                  <TriangleAlertIcon />
-                  <AlertTitle>Check your setup</AlertTitle>
-                  <AlertDescription>
-                    {s.warnings.map((w, i) => (
-                      <p key={i}>{w}</p>
-                    ))}
-                  </AlertDescription>
-                </Alert>
-              )}
+              <Notices count={[s.dry_run, !s.settings.endpoint, s.warnings.length > 0].filter(Boolean).length}>
+                {s.dry_run && (
+                  <Alert variant="warning">
+                    <TriangleAlertIcon />
+                    <AlertTitle>Dry-run mode</AlertTitle>
+                    <AlertDescription>Nothing is applied to the host (WGDASH_DRY_RUN=1).</AlertDescription>
+                  </Alert>
+                )}
+                {!s.settings.endpoint && (
+                  <Alert variant="warning">
+                    <TriangleAlertIcon />
+                    <AlertTitle>No public endpoint set</AlertTitle>
+                    <AlertDescription>
+                      <p>
+                        Client configs point at a placeholder.{" "}
+                        <button className="link" onClick={() => setTab("settings")}>
+                          Set it in Settings
+                        </button>
+                        .
+                      </p>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {s.warnings.length > 0 && (
+                  <Alert variant="warning">
+                    <TriangleAlertIcon />
+                    <AlertTitle>Check your setup</AlertTitle>
+                    <AlertDescription>
+                      {s.warnings.map((w, i) => (
+                        <p key={i}>{w}</p>
+                      ))}
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </Notices>
               {s.last_apply.errors.length > 0 && (
                 <Alert variant="destructive">
                   <TriangleAlertIcon />
@@ -254,6 +332,16 @@ export default function App() {
                         {e}
                       </p>
                     ))}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-1"
+                      disabled={reapply.isPending}
+                      onClick={() => reapply.mutate(undefined, { onError: (e) => toast.error(e.message) })}
+                    >
+                      {reapply.isPending && <Loader2Icon className="animate-spin" />}
+                      Retry apply
+                    </Button>
                   </AlertDescription>
                 </Alert>
               )}
@@ -273,8 +361,9 @@ export default function App() {
               <TabsContent value="host">
                 <HostPage />
               </TabsContent>
-              <TabsContent value="settings">
-                <SettingsPage key={JSON.stringify(s.settings)} state={s} />
+              {/* stays mounted, so unsaved settings survive a look at another tab */}
+              <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden">
+                <SettingsPage state={s} />
               </TabsContent>
             </main>
           </Tabs>

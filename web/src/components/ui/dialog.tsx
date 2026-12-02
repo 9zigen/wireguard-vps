@@ -159,11 +159,17 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
+// `sticky` keeps the actions in view at the bottom of a long, scrolling dialog form.
+function DialogFooter({ className, sticky, ...props }: React.ComponentProps<"div"> & { sticky?: boolean }) {
   return (
     <div
       data-slot="dialog-footer"
-      className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
+      className={cn(
+        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        sticky &&
+          "sticky -bottom-4 z-10 -mx-4 -mt-1 -mb-4 border-t bg-background px-4 py-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4",
+        className,
+      )}
       {...props}
     />
   )

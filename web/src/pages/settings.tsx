@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { GlobeIcon } from "lucide-react"
 
 import { BackupCard } from "@/components/backup-card"
+import { useConfirm } from "@/components/confirm"
 import { Field } from "@/components/field"
 import { UpdateCard } from "@/components/update-notice"
 import { Badge } from "@/components/ui/badge"
@@ -13,26 +14,83 @@ import { Input } from "@/components/ui/input"
 import { api, type AppState, useApiMutation } from "@/lib/api"
 import { toList } from "@/lib/format"
 
+/**
+ * A card's unsaved edits. Untouched, it follows the server's values (another card's save, a fresh
+ * detection); once edited it keeps the user's input until saved or discarded.
+ */
+function useDraft<T extends Record<string, string>>(server: T) {
+  const key = JSON.stringify(server)
+  const [draft, setDraft] = React.useState(server)
+  const [base, setBase] = React.useState(key)
+  const dirty = JSON.stringify(draft) !== base
+  if (key !== base && !dirty) {
+    setBase(key)
+    setDraft(server)
+  }
+  const set = (k: keyof T, v: string) => setDraft((d) => ({ ...d, [k]: v }))
+  const reset = () => {
+    setBase(key)
+    setDraft(server)
+  }
+  return { draft, set, dirty, reset }
+}
+
 export function SettingsPage({ state }: { state: AppState }) {
-  const [s, setS] = React.useState({
+  const confirm = useConfirm()
+  const server = useDraft({
     endpoint: state.settings.endpoint,
     wan_iface: state.settings.wan_iface,
     default_dns: state.settings.default_dns,
-    keep_ports: state.settings.keep_ports.join(", "),
   })
-  const save = useApiMutation(() => api("PUT", "/api/settings", { ...s, keep_ports: toList(s.keep_ports) }), {
-    success: "Settings saved",
+  const ports = useDraft({ keep_ports: state.settings.keep_ports.join(", ") })
+  const s = { ...server.draft, ...ports.draft }
+
+  // closing or reloading the page with unsaved settings asks first
+  const dirty = server.dirty || ports.dirty
+  React.useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
+  // each card saves only its own fields
+  const saveServer = useApiMutation(() => api("PUT", "/api/settings", server.draft), {
+    success: "Server settings saved",
   })
+  const savePorts = useApiMutation(() => api("PUT", "/api/settings", { keep_ports: toList(ports.draft.keep_ports) }), {
+    success: "Ports saved",
+  })
+  const submitServer = async () => {
+    const old = state.settings.endpoint
+    const next = server.draft.endpoint.trim()
+    const peers = state.peers.length
+    if (old && next !== old && peers > 0) {
+      const ok = await confirm({
+        title: "Change the public endpoint?",
+        description: (
+          <>
+            Configs already on devices keep connecting to <span className="font-mono text-foreground">{old}</span>. If
+            that address stops working, {peers === 1 ? "the peer needs its" : `each of the ${peers} peers needs its`}{" "}
+            config downloaded again.
+          </>
+        ),
+        confirm: "Change endpoint",
+      })
+      if (!ok) return
+    }
+    saveServer.mutate(undefined, { onError: (e) => toast.error(e.message) })
+  }
 
   return (
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <div className="grid gap-6">
-        <Card>
+        <Card tone="sky">
           <form
             className="contents"
             onSubmit={(e) => {
               e.preventDefault()
-              save.mutate(undefined, { onError: (e) => toast.error(e.message) })
+              void submitServer()
             }}
           >
             <CardHeader>
@@ -43,7 +101,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               <Field label="Public endpoint" hint="Hostname or IP that clients connect to." className="sm:col-span-2">
                 <Input
                   value={s.endpoint}
-                  onChange={(e) => setS({ ...s, endpoint: e.target.value })}
+                  onChange={(e) => server.set("endpoint", e.target.value)}
                   placeholder="vpn.example.com"
                 />
               </Field>
@@ -54,20 +112,25 @@ export function SettingsPage({ state }: { state: AppState }) {
                 <Input
                   className="font-mono"
                   value={s.wan_iface}
-                  onChange={(e) => setS({ ...s, wan_iface: e.target.value })}
+                  onChange={(e) => server.set("wan_iface", e.target.value)}
                   placeholder="auto"
                 />
               </Field>
               <Field label="Default client DNS">
                 <Input
                   value={s.default_dns}
-                  onChange={(e) => setS({ ...s, default_dns: e.target.value })}
+                  onChange={(e) => server.set("default_dns", e.target.value)}
                   placeholder="1.1.1.1"
                 />
               </Field>
             </CardContent>
-            <CardFooter className="justify-end">
-              <Button type="submit" disabled={save.isPending}>
+            <CardFooter className="justify-end gap-2">
+              {server.dirty && (
+                <Button type="button" variant="ghost" onClick={server.reset}>
+                  Discard
+                </Button>
+              )}
+              <Button type="submit" disabled={!server.dirty || saveServer.isPending}>
                 Save
               </Button>
             </CardFooter>
@@ -77,12 +140,12 @@ export function SettingsPage({ state }: { state: AppState }) {
         <UpdateCard update={state.update} />
       </div>
       <div className="grid gap-6">
-        <Card>
+        <Card tone="peach">
           <form
             className="contents"
             onSubmit={(e) => {
               e.preventDefault()
-              save.mutate(undefined, { onError: (e) => toast.error(e.message) })
+              savePorts.mutate(undefined, { onError: (e) => toast.error(e.message) })
             }}
           >
             <CardHeader>
@@ -134,13 +197,18 @@ export function SettingsPage({ state }: { state: AppState }) {
                 <Input
                   className="font-mono"
                   value={s.keep_ports}
-                  onChange={(e) => setS({ ...s, keep_ports: e.target.value })}
+                  onChange={(e) => ports.set("keep_ports", e.target.value)}
                   placeholder="tcp/443"
                 />
               </Field>
             </CardContent>
-            <CardFooter className="justify-end">
-              <Button type="submit" disabled={save.isPending}>
+            <CardFooter className="justify-end gap-2">
+              {ports.dirty && (
+                <Button type="button" variant="ghost" onClick={ports.reset}>
+                  Discard
+                </Button>
+              )}
+              <Button type="submit" disabled={!ports.dirty || savePorts.isPending}>
                 Save
               </Button>
             </CardFooter>

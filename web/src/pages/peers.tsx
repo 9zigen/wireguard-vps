@@ -18,9 +18,10 @@ import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
 import { RoutingBadges } from "@/components/peer-badges"
+import { type PeerTone, peerState, seenText, StatusDot, toneText } from "@/components/peer-status"
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, type CardTone } from "@/components/ui/card"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,8 +33,8 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type AppState, type Peer, type Status, useApiMutation } from "@/lib/api"
-import { ago, fmtBytes } from "@/lib/format"
+import { api, type AppState, type MutationResult, type Peer, type Status, useApiMutation } from "@/lib/api"
+import { fmtBytes } from "@/lib/format"
 import { PEER_TEMPLATES } from "@/lib/templates"
 import { cn } from "@/lib/utils"
 
@@ -59,55 +60,49 @@ function useRates(status?: Status): Rates {
   return rates
 }
 
-export function peerState(p: Peer, status?: Status) {
-  const s = status?.peers[p.public_key]
-  if (!p.enabled) return { tone: "off", label: "Disabled" } as const
-  if (!s || !s.handshake) return { tone: "off", label: "Never connected" } as const
-  return status!.now - s.handshake < 180
-    ? ({ tone: "on", label: "Online" } as const)
-    : ({ tone: "idle", label: "Idle" } as const)
-}
-
-function StatusDot({ tone }: { tone: "on" | "idle" | "off" }) {
-  return (
-    <span className="relative flex size-2">
-      {tone === "on" && (
-        <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-      )}
-      <span
-        className={cn(
-          "relative inline-flex size-2 rounded-full",
-          tone === "on" ? "bg-success" : tone === "idle" ? "bg-warning" : "bg-muted-foreground/40",
-        )}
-      />
-    </span>
-  )
-}
-
 function Stat({
   icon: Icon,
   label,
   value,
   sub,
+  tone,
 }: {
+  tone: CardTone
   icon: React.ElementType
   label: string
   value: React.ReactNode
   sub?: React.ReactNode
 }) {
   return (
-    <Card className="gap-2 py-4">
-      <CardHeader className="px-4">
+    <Card tone={tone} className="gap-1 py-3 sm:gap-2 sm:py-4">
+      <CardHeader className="px-3 sm:px-4">
         <CardDescription className="flex items-center gap-2">
           <Icon className="size-4" />
           {label}
         </CardDescription>
       </CardHeader>
-      <CardContent className="px-4">
-        <div className="text-2xl font-semibold tabular-nums">{value}</div>
+      <CardContent className="px-3 sm:px-4">
+        <div className="text-xl font-semibold tabular-nums sm:text-2xl">{value}</div>
         {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
       </CardContent>
     </Card>
+  )
+}
+
+const FLEET_ORDER: Record<PeerTone, number> = { on: 0, idle: 1, new: 2, off: 3 }
+const FLEET_MAX = 28
+
+/** Every peer as its status marker, online first: the whole fleet at a glance. */
+function Fleet({ peers, status }: { peers: Peer[]; status?: Status }) {
+  if (!peers.length) return null
+  const tones = peers.map((p) => peerState(p, status).tone).sort((a, b) => FLEET_ORDER[a] - FLEET_ORDER[b])
+  return (
+    <span className="mt-1.5 flex flex-wrap items-center gap-1" aria-hidden>
+      {tones.slice(0, FLEET_MAX).map((t, i) => (
+        <StatusDot key={i} tone={t} />
+      ))}
+      {tones.length > FLEET_MAX && <span className="text-[10px] leading-none">+{tones.length - FLEET_MAX}</span>}
+    </span>
   )
 }
 
@@ -118,6 +113,27 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
   const networkId = filter !== "all" ? filter : undefined
   const rates = useRates(status)
   const confirm = useConfirm()
+  const searchRef = React.useRef<HTMLInputElement>(null)
+
+  // N adds a peer, / jumps to search – only when nothing else wants the key.
+  React.useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
+      const t = e.target instanceof Element ? e.target : null
+      if (t?.closest("input, textarea, select, [contenteditable=true], [role=dialog], [role=alertdialog], [role=menu]"))
+        return
+      if (document.querySelector("[role=dialog], [role=alertdialog]")) return
+      if (e.key === "/") {
+        e.preventDefault()
+        searchRef.current?.focus()
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault()
+        dialogs.open({ networkId })
+      }
+    }
+    window.addEventListener("keydown", on)
+    return () => window.removeEventListener("keydown", on)
+  }, [dialogs, networkId])
 
   const netById = (id: string) => state.networks.find((n) => n.id === id)
   const rows = state.peers.filter(
@@ -140,29 +156,185 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
     rtx += v.tx
   }
 
-  const toggle = useApiMutation((p: Peer) => api("PATCH", `/api/peers/${p.id}`, { enabled: !p.enabled }))
+  const toggle = useApiMutation((v: { id: string; enabled: boolean }) =>
+    api("PATCH", `/api/peers/${v.id}`, { enabled: v.enabled }),
+  )
   const rotate = useApiMutation((id: string) => api("POST", `/api/peers/${id}/rotate`), { success: "Keys rotated" })
   const del = useApiMutation((id: string) => api("DELETE", `/api/peers/${id}`), { success: "Peer deleted" })
   const onErr = { onError: (e: Error) => toast.error(e.message) }
+  // a phone can scan the config unless it is a router's (those carry wg-quick-only lines)
+  const scannable = (p: Peer) =>
+    p.has_private_key && !p.routed_subnets.length && !p.public_prefixes.length && !p.public_ipv4
+
+  // Disabling the peer that receives the public address cuts its whole LAN off the internet:
+  // ask first. Every enable/disable can be undone from its toast.
+  const setEnabled = async (p: Peer, enabled: boolean, undo = true) => {
+    const exposed = [p.public_ipv4_resolved || (p.public_ipv4 ? "the public IPv4" : ""), ...p.public_prefixes].filter(
+      Boolean,
+    )
+    if (
+      !enabled &&
+      undo &&
+      exposed.length > 0 &&
+      !(await confirm({
+        title: `Disable ${p.name}?`,
+        description: (
+          <>
+            {p.name} receives <span className="font-mono text-foreground">{exposed.join(", ")}</span>. While it is
+            disabled, nothing behind it is reachable on {exposed.length > 1 ? "those addresses" : "that address"}.
+          </>
+        ),
+        confirm: "Disable",
+        destructive: true,
+      }))
+    )
+      return
+    toggle.mutate(
+      { id: p.id, enabled },
+      {
+        ...onErr,
+        onSuccess: (r) => {
+          if ((r as MutationResult).apply_errors?.length || !undo) return
+          toast.success(`${p.name} ${enabled ? "enabled" : "disabled"}`, {
+            duration: 10000,
+            action: { label: "Undo", onClick: () => void setEnabled(p, !enabled, false) },
+          })
+        },
+      },
+    )
+  }
+
+  // Deleting cannot be undone: the keys are gone and the device must be set up again. Say so,
+  // say if it is in use right now, and make routers and sites (whole LANs) type the name.
+  const deleteConfirm = (p: Peer) => {
+    const st = peerState(p, status)
+    const seen = seenText(p, status)
+    const carries = [
+      ...(p.public_ipv4_resolved || p.public_ipv4 ? [p.public_ipv4_resolved || "the public IPv4"] : []),
+      ...p.public_prefixes,
+      ...p.routed_subnets,
+    ]
+    return {
+      title: `Delete ${p.name}?`,
+      description: (
+        <span className="grid gap-2">
+          <span>
+            The peer is removed from the server and its keys are deleted. This cannot be undone: the device has to be
+            set up again with a new config.
+          </span>
+          {st.tone === "on" && <span className="text-foreground">It is connected right now ({seen}).</span>}
+          {carries.length > 0 && (
+            <span>
+              It carries <span className="font-mono text-foreground">{carries.join(", ")}</span>, which stop working
+              too.
+            </span>
+          )}
+        </span>
+      ),
+      confirm: `Delete ${p.name}`,
+      destructive: true,
+      typeToConfirm: carries.length > 0 ? p.name : undefined,
+    }
+  }
+
+  const actionsFor = (p: Peer, qr: boolean) => (
+    <div className="flex shrink-0 items-center justify-end gap-1">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`${qr ? "QR code and config" : "Config"} for ${p.name}`}
+            onClick={() => dialogs.showConfig(p.id)}
+          >
+            {qr ? <QrCodeIcon /> : <FileTextIcon />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{qr ? "QR code to scan with the WireGuard app" : "Show config"}</TooltipContent>
+      </Tooltip>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${p.name}`}>
+            <EllipsisIcon />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onSelect={() => dialogs.showConfig(p.id)}>
+            {qr ? <QrCodeIcon /> : <FileTextIcon />} Show config
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => dialogs.open({ peer: p })}>
+            <PencilIcon /> Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void setEnabled(p, !p.enabled)}>
+            <PowerIcon /> {p.enabled ? "Disable" : "Enable"}
+          </DropdownMenuItem>
+          {p.has_private_key && (
+            <DropdownMenuItem
+              onSelect={async () => {
+                if (
+                  await confirm({
+                    title: `Rotate keys for ${p.name}?`,
+                    description: (
+                      <>
+                        New keys are generated and the current config stops working immediately
+                        {peerState(p, status).tone === "on" ? `, which disconnects ${p.name} right now` : ""}. The
+                        device needs the new config before it can connect again.
+                      </>
+                    ),
+                    confirm: "Rotate keys",
+                    destructive: true,
+                  })
+                )
+                  rotate.mutate(p.id, { ...onErr, onSuccess: () => dialogs.showConfig(p.id) })
+              }}
+            >
+              <KeyRoundIcon /> Rotate keys
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={async () => {
+              if (await confirm(deleteConfirm(p))) del.mutate(p.id, onErr)
+            }}
+          >
+            <Trash2Icon /> Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat icon={UsersIcon} label="Peers online" value={`${online} / ${state.peers.length}`} />
-        <Stat icon={NetworkIcon} label="Networks" value={state.networks.length} />
-        <Stat icon={ArrowDownIcon} label="Sent to peers" value={fmtBytes(tx)} sub={`${fmtBytes(rtx)}/s`} />
-        <Stat icon={ArrowUpIcon} label="Received from peers" value={fmtBytes(rx)} sub={`${fmtBytes(rrx)}/s`} />
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Stat
+          tone="mint"
+          icon={UsersIcon}
+          label="Peers online"
+          value={`${online} / ${state.peers.length}`}
+          sub={<Fleet peers={state.peers} status={status} />}
+        />
+        <Stat tone="sky" icon={NetworkIcon} label="Networks" value={state.networks.length} />
+        <Stat tone="peach" icon={ArrowDownIcon} label="Sent to peers" value={fmtBytes(tx)} sub={`${fmtBytes(rtx)}/s`} />
+        <Stat
+          tone="sand"
+          icon={ArrowUpIcon}
+          label="Received from peers"
+          value={fmtBytes(rx)}
+          sub={`${fmtBytes(rrx)}/s`}
+        />
       </div>
 
       <Card className="gap-0 pb-0">
-        <CardHeader className="flex flex-col gap-4 border-b pb-4 lg:flex-row lg:items-center">
+        <CardHeader className="flex flex-col gap-4 pb-4 lg:flex-row lg:items-center">
           <div className="grid gap-1 lg:mr-auto">
             <CardTitle>Peers</CardTitle>
             <CardDescription>Devices, servers and site gateways connected to this VPS.</CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Select value={filter} onValueChange={setFilter}>
-              <SelectTrigger className="w-full sm:w-44">
+              <SelectTrigger aria-label="Network filter" className="w-full sm:w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -179,21 +351,45 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
               <Input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
+                ref={searchRef}
+                type="search"
+                aria-label="Search peers"
+                aria-keyshortcuts="/"
                 placeholder="Search…"
                 className="w-full pl-8 sm:w-48"
               />
             </div>
-            <Button onClick={() => dialogs.open({ networkId })}>
+            <Button onClick={() => dialogs.open({ networkId })} aria-keyshortcuts="n">
               <PlusIcon /> Add peer
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="px-0">
+        <CardContent className="px-0 sm:px-0">
           {rows.length === 0 ? (
             <div className="flex flex-col items-center gap-4 px-6 py-14 text-sm text-muted-foreground">
               <UsersIcon className="size-8 opacity-40" />
               {state.peers.length ? (
-                "No peers match."
+                <>
+                  <span>
+                    {q ? (
+                      <>
+                        No peer matches “{q}”{networkId ? " in this network" : ""}.
+                      </>
+                    ) : (
+                      "No peers in this network yet."
+                    )}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQ("")
+                      setFilter("all")
+                    }}
+                  >
+                    Show all peers
+                  </Button>
+                </>
               ) : (
                 <>
                   <span>No peers yet. What do you want to connect?</span>
@@ -208,139 +404,126 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
               )}
             </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="pl-6">Peer</TableHead>
-                  <TableHead>Network</TableHead>
-                  <TableHead>Address</TableHead>
-                  <TableHead>Routing</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Transfer</TableHead>
-                  <TableHead className="w-24 pr-6" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              <ul className="divide-y lg:hidden">
                 {rows.map((p) => {
                   const n = netById(p.network_id)
                   const s = status?.peers[p.public_key]
                   const st = peerState(p, status)
-                  const r = rates[p.public_key]
-                  // a phone can scan the config unless it is a router's (those carry wg-quick-only lines)
-                  const qr =
-                    p.has_private_key && !p.routed_subnets.length && !p.public_prefixes.length && !p.public_ipv4
                   return (
-                    <TableRow key={p.id} className={cn(!p.enabled && "opacity-60")}>
-                      <TableCell className="pl-6">
-                        <div className="font-medium">{p.name}</div>
-                        {p.notes && <div className="max-w-56 truncate text-xs text-muted-foreground">{p.notes}</div>}
-                      </TableCell>
-                      <TableCell>
-                        {n?.name} <span className="font-mono text-xs text-muted-foreground">{n?.iface}</span>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {p.address}
-                        {p.address6 && <div className="text-muted-foreground">{p.address6}</div>}
-                      </TableCell>
-                      <TableCell className="max-w-96 whitespace-normal">
+                    <li key={p.id} className="grid gap-2 px-4 py-3 sm:px-6">
+                      <div className="flex items-start gap-3">
+                        <div className="grid min-w-0 flex-1 gap-0.5">
+                          <button
+                            type="button"
+                            className="cursor-pointer truncate rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => dialogs.open({ peer: p })}
+                          >
+                            <span className="sr-only">Edit </span>
+                            {p.name}
+                          </button>
+                          <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <StatusDot tone={st.tone} />
+                            <span className={cn("font-medium", toneText[st.tone])}>{st.label}</span>
+                            {s?.handshake ? <span className="truncate">{seenText(p, status)}</span> : null}
+                          </span>
+                        </div>
+                        {actionsFor(p, scannable(p))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                        <span>
+                          {n?.name} <span className="font-mono text-muted-foreground">{n?.iface}</span>
+                        </span>
+                        <span className="font-mono">{p.address}</span>
                         <RoutingBadges peer={p} />
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <StatusDot tone={st.tone} />
-                          {st.label}
-                        </div>
-                        {s?.handshake ? (
-                          <div className="text-xs text-muted-foreground">
-                            {ago(s.handshake, status!.now)}
-                            {s.endpoint && <> · {s.endpoint}</>}
-                          </div>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        <div>
-                          ↓{fmtBytes(s?.tx ?? 0)} ↑{fmtBytes(s?.rx ?? 0)}
-                        </div>
-                        {r && (r.rx > 0 || r.tx > 0) && (
-                          <div className="text-muted-foreground">{fmtBytes(r.tx + r.rx)}/s</div>
-                        )}
-                      </TableCell>
-                      <TableCell className="pr-6">
-                        <div className="flex items-center justify-end gap-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`${qr ? "QR code and config" : "Config"} for ${p.name}`}
-                                onClick={() => dialogs.showConfig(p.id)}
-                              >
-                                {qr ? <QrCodeIcon /> : <FileTextIcon />}
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {qr ? "QR code to scan with the WireGuard app" : "Show config"}
-                            </TooltipContent>
-                          </Tooltip>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${p.name}`}>
-                                <EllipsisIcon />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
-                              <DropdownMenuItem onSelect={() => dialogs.showConfig(p.id)}>
-                                <QrCodeIcon /> Show config
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => dialogs.open({ peer: p })}>
-                                <PencilIcon /> Edit
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => toggle.mutate(p, onErr)}>
-                                <PowerIcon /> {p.enabled ? "Disable" : "Enable"}
-                              </DropdownMenuItem>
-                              {p.has_private_key && (
-                                <DropdownMenuItem
-                                  onSelect={async () => {
-                                    if (
-                                      await confirm({
-                                        title: `Rotate keys for ${p.name}?`,
-                                        description:
-                                          "New keys are generated. The current config stops working immediately.",
-                                        confirm: "Rotate keys",
-                                      })
-                                    )
-                                      rotate.mutate(p.id, { ...onErr, onSuccess: () => dialogs.showConfig(p.id) })
-                                  }}
-                                >
-                                  <KeyRoundIcon /> Rotate keys
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={async () => {
-                                  if (
-                                    await confirm({
-                                      title: `Delete ${p.name}?`,
-                                      description: "The peer is removed from the server and can no longer connect.",
-                                      confirm: "Delete",
-                                      destructive: true,
-                                    })
-                                  )
-                                    del.mutate(p.id, onErr)
-                                }}
-                              >
-                                <Trash2Icon /> Delete
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                      </div>
+                      {p.notes && <span className="truncate text-xs text-muted-foreground">{p.notes}</span>}
+                    </li>
                   )
                 })}
-              </TableBody>
-            </Table>
+              </ul>
+              <div className="hidden lg:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="pl-6">Peer</TableHead>
+                      <TableHead className="hidden xl:table-cell">Network</TableHead>
+                      <TableHead className="hidden xl:table-cell">Address</TableHead>
+                      <TableHead>Routing</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Transfer</TableHead>
+                      <TableHead className="w-24 pr-6" />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((p) => {
+                      const n = netById(p.network_id)
+                      const s = status?.peers[p.public_key]
+                      const st = peerState(p, status)
+                      const r = rates[p.public_key]
+                      const qr = scannable(p)
+                      return (
+                        <TableRow key={p.id} className={cn(!p.enabled && "text-muted-foreground")}>
+                          <TableCell className="pl-6">
+                            <button
+                              type="button"
+                              className="block cursor-pointer rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                              onClick={() => dialogs.open({ peer: p })}
+                            >
+                              <span className="sr-only">Edit </span>
+                              {p.name}
+                            </button>
+                            {/* below xl the Network and Address columns fold in here */}
+                            <div className="text-xs text-muted-foreground xl:hidden">
+                              {n?.name} · <span className="font-mono">{p.address}</span>
+                            </div>
+                            {p.notes && (
+                              <div className="max-w-56 truncate text-xs text-muted-foreground">{p.notes}</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="hidden xl:table-cell">
+                            {n?.name} <span className="font-mono text-xs text-muted-foreground">{n?.iface}</span>
+                          </TableCell>
+                          <TableCell className="hidden font-mono text-xs xl:table-cell">
+                            {p.address}
+                            {p.address6 && <div className="text-muted-foreground">{p.address6}</div>}
+                          </TableCell>
+                          <TableCell className="max-w-96 whitespace-normal">
+                            <RoutingBadges peer={p} />
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <StatusDot tone={st.tone} />
+                              <span className={cn("font-medium", toneText[st.tone])}>{st.label}</span>
+                            </div>
+                            {s?.handshake ? (
+                              <div className="text-xs text-muted-foreground">
+                                {seenText(p, status)}
+                                {s.endpoint && <> · {s.endpoint}</>}
+                              </div>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {s?.handshake ? (
+                              <div>
+                                ↓{fmtBytes(s.tx)} ↑{fmtBytes(s.rx)}
+                              </div>
+                            ) : (
+                              <div className="text-muted-foreground">—</div>
+                            )}
+                            {/* always two lines, so a row doesn't change height as traffic starts and stops */}
+                            <div className="text-muted-foreground">
+                              {s?.handshake ? `${fmtBytes((r?.tx ?? 0) + (r?.rx ?? 0))}/s` : "\u00a0"}
+                            </div>
+                          </TableCell>
+                          <TableCell className="pr-6">{actionsFor(p, qr)}</TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

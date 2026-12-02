@@ -1,10 +1,10 @@
 import * as React from "react"
-import { CopyIcon, DownloadIcon, ShieldAlertIcon, Undo2Icon } from "lucide-react"
-import { toast } from "sonner"
+import { DownloadIcon, ShieldAlertIcon, Undo2Icon } from "lucide-react"
 
 import { Field, SwitchRow } from "@/components/field"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { CopyButton } from "@/components/ui/copy-button"
 import { CodeBlock } from "@/components/ui/code-block"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -28,10 +28,6 @@ function download(name: string, text: string) {
   const a = Object.assign(document.createElement("a"), { href: url, download: name })
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-function copy(text: string) {
-  navigator.clipboard.writeText(text).then(() => toast.success("Copied to clipboard"))
 }
 
 export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?: string }) {
@@ -215,9 +211,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">RouterOS 7 script</span>
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={() => copy(out.script)}>
-                  <CopyIcon /> Copy
-                </Button>
+                <CopyButton size="sm" variant="outline" text={out.script} />
                 <Button size="sm" onClick={() => download(file, out.script)}>
                   <DownloadIcon /> {file}
                 </Button>
@@ -261,7 +255,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             )}
           </ol>
 
-          <details className="group rounded-lg border">
+          <details className="group rounded-xl bg-foreground/[0.04]">
             <summary className="flex cursor-pointer items-center gap-2 p-3 text-sm font-medium">
               <Undo2Icon className="size-4" /> Undo script
               <span className="font-normal text-muted-foreground">removes only what this script added</span>
@@ -269,9 +263,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             <div className="grid gap-2 border-t p-3">
               <CodeBlock text={out.removal} className="max-h-48 text-[11px]" />
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={() => copy(out.removal)}>
-                  <CopyIcon /> Copy
-                </Button>
+                <CopyButton size="sm" variant="outline" text={out.removal} />
                 <Button
                   size="sm"
                   variant="outline"

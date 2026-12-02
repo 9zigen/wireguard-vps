@@ -23,7 +23,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <Table>
+        <Table className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>From ↓ / to →</TableHead>
@@ -41,7 +41,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
                   </Tooltip>
                 </TableHead>
               ))}
-              <TableHead className="border-l pl-4">Internet</TableHead>
+              <TableHead className="border-l border-foreground/[0.07] pl-4">Internet</TableHead>
               <TableHead>Reachable from internet</TableHead>
             </TableRow>
           </TableHeader>
@@ -49,7 +49,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
             {peers.map((a, i) => {
               const newNet = i === 0 || peers[i - 1].network_id !== a.network_id
               return (
-                <TableRow key={a.id} className={cn(newNet && i > 0 && "border-t-2")}>
+                <TableRow key={a.id} className={cn(newNet && i > 0 && "border-t-2 border-t-foreground/[0.12]")}>
                   <TableCell>
                     <div className="font-medium">{a.name}</div>
                     <div className="text-xs text-muted-foreground">{net(a.network_id)?.name}</div>
@@ -71,7 +71,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
                       )}
                     </TableCell>
                   ))}
-                  <TableCell className="border-l pl-4">
+                  <TableCell className="border-l border-foreground/[0.07] pl-4">
                     <InternetBadge peer={a} state={state} />
                   </TableCell>
                   <TableCell>
