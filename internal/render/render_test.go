@@ -237,13 +237,15 @@ func TestValidation(t *testing.T) {
 func nftCheck(t *testing.T, ruleset string) {
 	t.Helper()
 	if _, err := exec.LookPath("nft"); err != nil {
-		t.Skip("nft not installed")
+		t.Log("nft not installed: syntax not checked")
+		return
 	}
 	cmd := exec.Command("nft", "-c", "-f", "-")
 	cmd.Stdin = strings.NewReader(ruleset)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if strings.Contains(string(out), "Operation not permitted") {
-			t.Skip("nft -c needs CAP_NET_ADMIN")
+			t.Log("nft -c needs CAP_NET_ADMIN: syntax not checked")
+			return
 		}
 		t.Fatalf("nft rejected ruleset: %s\n%s", out, ruleset)
 	}
@@ -432,4 +434,55 @@ func TestDashboardVPNOnlyFirewall(t *testing.T) {
 		`tcp dport 8080 ip daddr { 10.8.0.1 } iifname != { "lo", "wg0" } drop`,
 		`tcp dport 8080 ip6 daddr { fd00:8::1 } iifname != { "lo", "wg0" } drop`)
 	nftCheck(t, rs)
+}
+
+// Host firewall: everything addressed to the VPS is dropped unless it is let in, and SSH,
+// WireGuard and the dashboard (where it is meant to be reachable) always are.
+func TestHostFirewall(t *testing.T) {
+	s := newStore(t)
+	env := env0
+	env.DashPort, env.DashTLS, env.SSHPorts = 8080, true, []string{"2222"}
+	if strings.Contains(NftRuleset(s.Snapshot(), env), "policy drop") {
+		t.Fatal("the host firewall is on by default")
+	}
+	if err := s.UpdateHost(store.HostSettings{Firewall: true, SSHGuard: true, OpenPorts: []string{"tcp/443, udp/5000-5010", "tcp/443"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSettings(store.SettingsInput{DashboardAccess: ptr(store.AccessVPN)}); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Snapshot()
+	if got := st.Settings.Host.OpenPorts; !slices.Equal(got, []string{"tcp/443", "udp/5000-5010"}) {
+		t.Fatalf("open ports = %v", got)
+	}
+	rs := NftRuleset(st, env)
+	contains(t, rs,
+		"hook input priority filter - 5; policy drop;",
+		"ct state established,related accept",
+		`iifname "lo" accept`,
+		"icmpv6 type != echo-request accept",
+		`iifname != { "wg0" } tcp dport { 2222 } ct state new add @ssh_guard4 { ip saddr limit rate over 10/minute burst 10 packets } drop`,
+		"tcp dport { 2222 } accept",
+		"tcp dport { 443 } accept",
+		"udp dport { 51820, 5000-5010 } accept",
+		`iifname { "wg0" } tcp dport 8080 accept`)
+	if strings.Contains(rs, "tcp dport { 8080") || strings.Contains(rs, `iifname { "wg0" } accept`) {
+		t.Fatalf("the dashboard port or the whole VPN is open:\n%s", rs)
+	}
+	nftCheck(t, rs)
+
+	// no SSH port known: 22 stays open rather than nothing; a public bind opens the dashboard port
+	env.SSHPorts, env.DashPublicBind = nil, true
+	if err := s.UpdateHost(store.HostSettings{Firewall: true, TrustVPN: true}); err != nil {
+		t.Fatal(err)
+	}
+	rs = NftRuleset(s.Snapshot(), env)
+	contains(t, rs, "tcp dport { 22 } accept", "tcp dport { 8080 } accept", `iifname { "wg0" } accept`)
+	if strings.Contains(rs, "ssh_guard") {
+		t.Fatal("SSH guard rendered although it is off")
+	}
+	nftCheck(t, rs)
+	if err := s.UpdateHost(store.HostSettings{OpenPorts: []string{"tcp/99999"}}); err == nil {
+		t.Fatal("invalid open port accepted")
+	}
 }

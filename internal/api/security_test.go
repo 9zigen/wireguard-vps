@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -309,5 +311,72 @@ func TestBackupAndRestoreEndpoints(t *testing.T) {
 	}
 	if code, _, _ := c.do("POST", "/api/restore", `{"password":"correct horse","backup":{"hello":1}}`, true); code != 400 {
 		t.Fatal("a random file was restored")
+	}
+}
+
+func TestHostProtectionEndpoints(t *testing.T) {
+	_, st, c := newTestServer(t)
+	if code, _, _ := c.do("POST", "/api/login", `{"password":"correct horse"}`, false); code != 200 {
+		t.Fatalf("login = %d", code)
+	}
+	code, m, _ := c.do("GET", "/api/host", "", false)
+	if code != 200 || m["settings"].(map[string]any)["firewall"] != false {
+		t.Fatalf("host: %d %v", code, m)
+	}
+	checks := m["host"].(map[string]any)["checks"].([]any)
+	if len(checks) < 4 || checks[0].(map[string]any)["id"] != "firewall" || checks[0].(map[string]any)["status"] == "ok" {
+		t.Fatalf("checks: %v", checks)
+	}
+	// changing host protection needs the password again
+	if code, _, _ := c.do("PUT", "/api/host", `{"firewall":true}`, true); code != 401 {
+		t.Fatalf("without the password = %d", code)
+	}
+	if code, _, _ := c.do("PUT", "/api/host", `{"password":"correct horse","firewall":true,"open_ports":["tcp/abc"]}`, true); code != 400 {
+		t.Fatalf("invalid port = %d", code)
+	}
+	// the test client talks to a loopback listener, which is never cut off
+	code, m, _ = c.do("PUT", "/api/host", `{"password":"correct horse","firewall":true,"ssh_guard":true,"harden":true,"open_ports":["tcp/443"]}`, true)
+	if code != 200 {
+		t.Fatalf("enable: %d %v", code, m)
+	}
+	h := st.Snapshot().Settings.Host
+	if !h.Firewall || !h.SSHGuard || !h.Harden || len(h.OpenPorts) != 1 {
+		t.Fatalf("stored: %+v", h)
+	}
+	first := m["host"].(map[string]any)["checks"].([]any)[0].(map[string]any)
+	if first["status"] != "ok" {
+		t.Fatalf("firewall check after enabling: %v", first)
+	}
+	// a backup never carries host protection, so restoring one cannot open or close the host
+	if st.Export().Settings.Host.Firewall {
+		t.Fatal("host settings are part of the backup")
+	}
+}
+
+func TestFirewallCutsOff(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	req := func(local string) *http.Request {
+		r := httptest.NewRequest("PUT", "/api/host", nil)
+		return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(local))))
+	}
+	snap := st.Snapshot()
+	snap.Settings.Host.Firewall = true
+	if msg := srv.firewallCutsOff(req("127.0.0.1:8080"), snap); msg != "" {
+		t.Fatalf("loopback: %s", msg)
+	}
+	if msg := srv.firewallCutsOff(req("203.0.113.10:8443"), snap); !strings.Contains(msg, "tcp/8443") {
+		t.Fatalf("a closed public port was accepted: %q", msg)
+	}
+	snap.Settings.Host.OpenPorts = []string{"tcp/8443"}
+	if msg := srv.firewallCutsOff(req("203.0.113.10:8443"), snap); msg != "" {
+		t.Fatalf("an open port: %s", msg)
+	}
+	snap.Settings.Host.OpenPorts = nil
+	if msg := srv.firewallCutsOff(req("10.8.0.1:8080"), snap); msg == "" {
+		t.Fatal("the VPN address was accepted although the VPN is not let in")
+	}
+	snap.Settings.Host.TrustVPN = true
+	if msg := srv.firewallCutsOff(req("10.8.0.1:8080"), snap); msg != "" {
+		t.Fatalf("trusted VPN: %s", msg)
 	}
 }

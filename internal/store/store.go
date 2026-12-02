@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,6 +66,23 @@ type Settings struct {
 	// else), "vpn" (the VPN server addresses, reachable by connected peers only) or "public".
 	DashboardAccess string       `json:"dashboard_access"`
 	Auth            AuthSettings `json:"auth"`
+	Host            HostSettings `json:"host"`
+}
+
+// HostSettings protect the VPS itself (not the VPN). They are never part of a backup: what is
+// safe to close depends on the machine.
+type HostSettings struct {
+	// Firewall drops every new inbound connection to the VPS except: SSH, the WireGuard ports,
+	// the dashboard where it is meant to be reachable, ping, and OpenPorts.
+	Firewall bool `json:"firewall"`
+	// OpenPorts are extra services reachable from the internet ("tcp/443", "udp/5000-5010").
+	OpenPorts []string `json:"open_ports"`
+	// SSHGuard limits how fast one address may open new SSH connections.
+	SSHGuard bool `json:"ssh_guard"`
+	// TrustVPN lets VPN peers reach every service on the VPS, not just the open ones.
+	TrustVPN bool `json:"trust_vpn"`
+	// Harden applies kernel network settings (no redirects, no source routing, SYN cookies, ...).
+	Harden bool `json:"harden"`
 }
 
 const (
@@ -616,6 +634,11 @@ func Validate(st *State) error {
 			return err
 		}
 	}
+	for _, kp := range st.Settings.Host.OpenPorts {
+		if err := checkKeepPort(kp); err != nil {
+			return err
+		}
+	}
 
 	type sub struct {
 		owner string
@@ -762,7 +785,7 @@ var keepPortRE = regexp.MustCompile(`^(tcp|udp)/(\d{1,5})(?:-(\d{1,5}))?$`)
 func checkKeepPort(s string) error {
 	m := keepPortRE.FindStringSubmatch(s)
 	if m == nil {
-		return verr("keep port %q: use tcp/22 or udp/5000-5010", s)
+		return verr("port %q: use tcp/22 or udp/5000-5010", s)
 	}
 	lo, _ := strconv.Atoi(m[2])
 	hi := lo
@@ -770,7 +793,7 @@ func checkKeepPort(s string) error {
 		hi, _ = strconv.Atoi(m[3])
 	}
 	if lo < 1 || hi > 65535 || hi < lo {
-		return verr("keep port %q: invalid range", s)
+		return verr("port %q: invalid range", s)
 	}
 	return nil
 }
@@ -1174,6 +1197,28 @@ func (s *Store) UpdateSettings(in SettingsInput) error {
 				}
 			}
 		}
+		return nil
+	})
+}
+
+// UpdateHost replaces the host protection settings.
+func (s *Store) UpdateHost(in HostSettings) error {
+	return s.mutate(func(st *State) error {
+		ports := []string{}
+		for _, it := range in.OpenPorts {
+			ports = append(ports, strings.FieldsFunc(strings.ToLower(it), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })...)
+		}
+		slices.Sort(ports)
+		in.OpenPorts = slices.Compact(ports)
+		st.Settings.Host = in
+		return nil
+	})
+}
+
+// SetFirewall turns the host firewall on or off (the way out from the VPS console).
+func (s *Store) SetFirewall(on bool) error {
+	return s.mutate(func(st *State) error {
+		st.Settings.Host.Firewall = on
 		return nil
 	})
 }

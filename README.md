@@ -188,6 +188,22 @@ Set `WGDASH_TLS` in `/etc/default/wgdash`, or pass `--https auto|self` to the in
 | `auto` | A Let's Encrypt certificate for the endpoint hostname, served on port 443 once access is set to **Internet**. Port 443 must be reachable from the internet, and the endpoint must be a hostname, not an IP address. Setting this accepts the [Let's Encrypt Subscriber Agreement](https://letsencrypt.org/repository/). |
 | `self` | A self-signed certificate on every non-loopback address, including the VPN addresses. Your browser warns once; compare the fingerprint it shows with `wgdash tls-fingerprint`. |
 
+## Protecting the VPS
+
+The **Host** tab looks after the machine itself, separately from the VPN. Everything on it is off until you turn it on, and changing it asks for your password.
+
+- **Host firewall.** Drops every new connection to the VPS except SSH (the ports `sshd` is configured for), the WireGuard ports, the dashboard where you made it reachable, ping, and the ports you list. Services that are listening but would be closed are shown before you apply. Forwarding to peers, including a forwarded public IPv4, is not affected. The rule lives in wgdash's own nftables table, so it works next to ufw, firewalld or Docker; a port has to be open in both to be reachable.
+- **Slow down SSH guessing.** An address that opens more than 10 new SSH connections a minute is dropped until it backs off.
+- **VPN peers may reach every service.** Off by default: peers see the same open ports as the internet.
+- **Kernel network hardening.** Ignores ICMP redirects and source-routed packets, stops sending redirects, turns on SYN cookies.
+- **Audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart, the service sandbox and the dashboard's own sign-in. wgdash never edits `sshd_config` or installs packages: those findings come with a command to run yourself.
+
+The dashboard refuses a firewall that would close the port you are using for it. If something else gets cut off, run this on the VPS console:
+
+```bash
+sudo wgdash firewall off
+```
+
 ## Updating and uninstalling
 
 The dashboard asks GitHub for new releases twice a day. When one exists it shows a notice with the release notes, and a small marker stays in the header until you update. **Settings → Software** has the details, the notes for the running version and a *Check now* button. Nothing is installed automatically, and after an update the dashboard tells you what changed. All notes are in [CHANGELOG.md](CHANGELOG.md).
@@ -248,6 +264,7 @@ wgdash peer-conf NAME         print a peer's client config
 wgdash update [-check]        install the latest release and restart the service
 wgdash backup                 print a backup of the configuration (WGDASH_BACKUP_PASSPHRASE encrypts it)
 wgdash restore FILE           restore a backup; the login is not changed
+wgdash firewall on|off|status the host firewall; "off" is the way back in from the console
 wgdash reset-login            remove 2FA, passkeys and the allowed-networks list (keeps the password)
 wgdash tls-fingerprint        SHA-256 fingerprint of the self-signed certificate
 wgdash version
@@ -292,6 +309,7 @@ Set these in `/etc/default/wgdash` and restart the service.
 - Exit-peer egress uses policy routing: table `51800+N` holds a default route via the network's interface, and `ip rule`s at priorities `20000–20999` send that subnet's traffic there. A `suppress_prefixlength 0` rule keeps specific routes (other VPN networks, site LANs) working. **It fails closed**: if the exit peer is down, that traffic is dropped and does not leak out of the VPS.
 - Public IPv4 passthrough uses a `prerouting` DNAT, with `return` rules for kept ports, and a per-peer `snat` placed before the network masquerade. Routed public prefixes are never masqueraded.
 - Forwarding policy, NAT and MSS clamping live in a single nftables table `inet wgdash`, which is replaced atomically on each apply.
+- The host firewall is an `input` chain with `policy drop` in the same table. SSH is always accepted in it, so a wrong port list cannot lock you out of the shell.
 - State is in `/var/lib/wgdash/state.json` (mode 0600; it holds private keys). Every change is validated as a whole state before it is written atomically. The service re-applies it on start, so it survives reboots.
 
 ## Security notes

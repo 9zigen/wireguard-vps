@@ -3,6 +3,14 @@
 Notes for each release of wgdash. The dashboard shows the section for a new version before you
 update, and the section for the running version afterwards.
 
+## v0.1.8
+
+- **Host tab: protect the VPS itself.** An optional host firewall drops every new connection except SSH, WireGuard, the dashboard and the ports you open, and shows which listening services it would close before you apply it. `sudo wgdash firewall off` is the way back in from the console.
+- **Slow down SSH guessing**: addresses that open too many new SSH connections are dropped.
+- **Kernel network hardening**: no ICMP redirects or source routing, SYN cookies on.
+- **Host audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart and the dashboard sign-in, with the command to fix each finding.
+- **Tighter service sandbox.** The systemd unit restricts system calls, address families and devices. Run the installer again to get the new unit; `wgdash update` replaces only the binary.
+
 ## v0.1.7
 
 - **Backup and restore.** Download the whole configuration (networks, peers and their keys, links, server settings) as one file from **Settings**, optionally protected with a passphrase, and restore it there or with `wgdash restore`. Sign-in settings are never part of a backup.

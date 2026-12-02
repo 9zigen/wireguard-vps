@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import {
   LaptopIcon,
   LockIcon,
+  ServerCogIcon,
   LogOutIcon,
   MoonIcon,
   NetworkIcon,
@@ -29,6 +30,7 @@ import { LoginPage } from "@/pages/login"
 import { NetworksPage } from "@/pages/networks"
 import { PeersPage } from "@/pages/peers"
 import { RoutingPage } from "@/pages/routing"
+import { HostPage } from "@/pages/host"
 import { SecurityPage } from "@/pages/security"
 import { SettingsPage } from "@/pages/settings"
 
@@ -37,6 +39,7 @@ const TABS = [
   { id: "networks", label: "Networks", icon: NetworkIcon },
   { id: "routing", label: "Routing", icon: RouteIcon },
   { id: "security", label: "Security", icon: LockIcon },
+  { id: "host", label: "Host", icon: ServerCogIcon },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ] as const
 
@@ -266,6 +269,9 @@ export default function App() {
               </TabsContent>
               <TabsContent value="security">
                 <SecurityPage state={s} />
+              </TabsContent>
+              <TabsContent value="host">
+                <HostPage />
               </TabsContent>
               <TabsContent value="settings">
                 <SettingsPage key={JSON.stringify(s.settings)} state={s} />

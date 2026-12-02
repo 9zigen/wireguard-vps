@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,6 +284,53 @@ func (s *Server) stateView() StateView {
 	return v
 }
 
+// HostInfo is the host protection settings together with the audit.
+type HostInfo struct {
+	Settings store.HostSettings `json:"settings"`
+	Host     system.HostView    `json:"host"`
+}
+
+func (s *Server) hostView() HostInfo {
+	st := s.Store.Snapshot()
+	v := HostInfo{Settings: st.Settings.Host, Host: s.Sys.Host(st)}
+	if v.Settings.OpenPorts == nil {
+		v.Settings.OpenPorts = []string{}
+	}
+	return v
+}
+
+// firewallCutsOff says why the host firewall described by st would drop new connections like
+// the one r arrived on ("" = it would not). Loopback (an SSH tunnel, a local reverse proxy) is
+// always let in.
+func (s *Server) firewallCutsOff(r *http.Request, st *store.State) string {
+	la, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if la == nil {
+		return ""
+	}
+	ap, err := netip.ParseAddrPort(la.String())
+	if err != nil || ap.Addr().Unmap().IsLoopback() {
+		return ""
+	}
+	port := strconv.Itoa(int(ap.Port()))
+	env := s.Sys.Env(st)
+	_, tcp, _ := render.HostOpenPorts(st, env)
+	if slices.Contains(tcp, port) {
+		return ""
+	}
+	// reached over the VPN: let in when the VPN is trusted or the dashboard is served to it
+	for _, n := range st.Networks {
+		for _, c := range []string{n.CIDR, n.CIDR6} {
+			if pf, err := netip.ParsePrefix(c); err == nil && pf.Contains(ap.Addr().Unmap()) {
+				if st.Settings.Host.TrustVPN || st.Settings.DashboardAccess == store.AccessVPN {
+					return ""
+				}
+			}
+		}
+	}
+	return "This firewall would close TCP port " + port + ", which you are using for the dashboard right now. " +
+		"Add tcp/" + port + " to the open ports, or you would lock yourself out."
+}
+
 // warnings flags configurations that are valid but probably will not work as intended.
 func warnings(st *store.State, env render.Env, wanAddrs []netip.Prefix) []string {
 	out := []string{}
@@ -494,6 +543,35 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		s.result(w, nil)
+	}))
+	// host protection: firewall, SSH guard, kernel hardening and the audit
+	mux.HandleFunc("GET /api/host", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.hostView())
+	}))
+	mux.HandleFunc("PUT /api/host", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Password string `json:"password"`
+			store.HostSettings
+		}
+		if !decode(w, r, &in) || !s.reauth(w, r, in.Password) {
+			return
+		}
+		if in.Firewall {
+			// refuse a firewall that would cut off the connection this request came in on
+			st := s.Store.Snapshot()
+			st.Settings.Host = in.HostSettings
+			if msg := s.firewallCutsOff(r, st); msg != "" {
+				writeJSON(w, 400, map[string]string{"detail": msg})
+				return
+			}
+		}
+		if err := s.Store.UpdateHost(in.HostSettings); err != nil {
+			writeErr(w, err)
+			return
+		}
+		errs := s.ApplyNow()
+		v := s.hostView()
+		writeJSON(w, 200, map[string]any{"ok": true, "apply_errors": errs, "settings": v.Settings, "host": v.Host})
 	}))
 	mux.HandleFunc("POST /api/password", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

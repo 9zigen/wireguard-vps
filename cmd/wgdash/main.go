@@ -9,6 +9,7 @@
 //	wgdash update [-check] install the latest release and restart the service
 //	wgdash backup         print a backup of the configuration
 //	wgdash restore FILE   restore a backup (the login is not changed)
+//	wgdash firewall on|off|status  the host firewall (off is the way back in from the console)
 //	wgdash reset-login    remove 2FA, passkeys and the access allowlist (keeps the password)
 //	wgdash tls-fingerprint print the self-signed certificate's fingerprint
 package main
@@ -64,6 +65,7 @@ usage:
   wgdash update [-check]      install the latest release and restart the service
   wgdash backup               print a backup of the configuration (set WGDASH_BACKUP_PASSPHRASE to encrypt)
   wgdash restore FILE         restore a backup (networks, peers, links, server settings; not the login)
+  wgdash firewall on|off|status  host firewall; "off" is the way back in if it cut something off
   wgdash reset-login          locked out? removes 2FA, passkeys and the allowlist (keeps the password)
   wgdash tls-fingerprint      SHA-256 fingerprint of the self-signed certificate
   wgdash version
@@ -199,6 +201,31 @@ func main() {
 		fmt.Printf("restored %d network(s) and %d peer(s); the login was not changed\n", len(st.Networks), len(st.Peers))
 		fmt.Println("apply it to the host with: systemctl reload wgdash   (or: wgdash apply)")
 
+	case "firewall":
+		// the way out from the VPS console when the host firewall cut something off
+		if len(args) != 1 || (args[0] != "on" && args[0] != "off" && args[0] != "status") {
+			log.Fatal("usage: wgdash firewall on|off|status")
+		}
+		st := open()
+		if args[0] != "status" {
+			if err := st.SetFirewall(args[0] == "on"); err != nil {
+				log.Fatal(err)
+			}
+			// the running service knows where the dashboard listens, so let it apply the change
+			if err := exec.Command("systemctl", "reload", "wgdash").Run(); err != nil {
+				if errs := sys.Apply(st.Snapshot()); len(errs) > 0 {
+					log.Fatal(strings.Join(errs, "\n"))
+				}
+			}
+		}
+		snap := st.Snapshot()
+		if !snap.Settings.Host.Firewall {
+			fmt.Println("host firewall: off")
+			break
+		}
+		ssh, tcp, udp := render.HostOpenPorts(snap, sys.Env(snap))
+		fmt.Printf("host firewall: on\n  ssh: %s\n  tcp: %s\n  udp: %s\n", strings.Join(ssh, " "), strings.Join(tcp, " "), strings.Join(udp, " "))
+
 	case "reset-login":
 		if err := open().ResetLogin(); err != nil {
 			log.Fatal(err)
@@ -326,6 +353,7 @@ func serve(st *store.Store, sys *system.System, bind, statePath string) {
 		log.Fatal(err)
 	}
 	srv.Port, sys.DashPort = portNumber(ls.port), portNumber(ls.port)
+	sys.DashPublicBind, sys.DashTLS = !isLoopbackAddr(bind), srv.TLSMode != ""
 	log.Printf("wgdash %s starting", version)
 	srv.ApplyNow() // VPN addresses exist only after this
 	if err := ls.reconcile(); err != nil {

@@ -197,6 +197,39 @@ export const useStatus = (enabled: boolean) =>
 export const useSecurity = () =>
   useQuery({ queryKey: ["security"], queryFn: () => api<Security>("GET", "/api/security") })
 
+export type HostSettings = {
+  firewall: boolean
+  open_ports: string[]
+  ssh_guard: boolean
+  trust_vpn: boolean
+  harden: boolean
+}
+
+export type HostCheck = {
+  id: string
+  title: string
+  status: "ok" | "warn" | "bad" | "unknown"
+  detail: string
+  fix?: string
+  action?: "firewall" | "ssh_guard" | "harden"
+}
+
+export type HostInfo = {
+  settings: HostSettings
+  host: {
+    ssh_ports: string[]
+    listening: string[]
+    open_tcp: string[]
+    open_udp: string[]
+    always_tcp: string[]
+    always_udp: string[]
+    closed: string[]
+    checks: HostCheck[]
+  }
+}
+
+export const useHost = () => useQuery({ queryKey: ["host"], queryFn: () => api<HostInfo>("GET", "/api/host") })
+
 export const usePlan = () => useQuery({ queryKey: ["plan"], queryFn: () => api<Plan>("GET", "/api/plan") })
 
 /** A mutation that refreshes state afterwards and toasts the result. */
@@ -218,6 +251,7 @@ export function useApiMutation<V = void>(
       qc.invalidateQueries({ queryKey: ["state"] })
       qc.invalidateQueries({ queryKey: ["plan"] })
       qc.invalidateQueries({ queryKey: ["security"] })
+      qc.invalidateQueries({ queryKey: ["host"] })
     },
   })
 }

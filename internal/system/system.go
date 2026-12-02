@@ -23,7 +23,10 @@ type System struct {
 	RunDir   string
 	DryRun   bool
 	DashPort int // dashboard port, protected by the firewall in VPN-only mode
-	mu       sync.Mutex
+	// DashPublicBind and DashTLS tell the host firewall where the dashboard must stay reachable.
+	DashPublicBind bool
+	DashTLS        bool
+	mu             sync.Mutex
 }
 
 func New(runDir string, dryRun bool) *System { return &System{RunDir: runDir, DryRun: dryRun} }
@@ -160,7 +163,10 @@ func (s *System) ListeningPorts(wanAddrs []netip.Prefix) (tcp, udp []string) {
 func (s *System) Env(st *store.State) render.Env {
 	wan := s.WAN(st)
 	addrs := s.WANAddrs(wan)
-	env := render.Env{WAN: wan, DashPort: s.DashPort}
+	env := render.Env{WAN: wan, DashPort: s.DashPort, DashPublicBind: s.DashPublicBind, DashTLS: s.DashTLS}
+	if st.Settings.Host.Firewall {
+		env.SSHPorts = s.SSHPorts()
+	}
 	for _, a := range addrs {
 		if a.Addr().Is4() {
 			env.WANAddr4 = a.Addr().String()
@@ -315,6 +321,9 @@ func (s *System) Apply(st *store.State) []string {
 	}
 	_, err := run(render.NftRuleset(st, env), "nft", "-f", "-")
 	add(err)
+	if st.Settings.Host.Harden {
+		errs = append(errs, harden()...)
+	}
 	return errs
 }
 

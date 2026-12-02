@@ -43,6 +43,10 @@ type Env struct {
 	KeepTCP  []string // ports/ranges that stay on the VPS when its IPv4 is forwarded
 	KeepUDP  []string
 	DashPort int // dashboard TCP port (0 = unknown)
+	// DashPublicBind: WGDASH_BIND is not loopback, so the dashboard port is served to everyone.
+	DashPublicBind bool
+	DashTLS        bool     // built-in HTTPS is on (public access listens on 443)
+	SSHPorts       []string // ports sshd listens on; never closed by the host firewall
 }
 
 func ActivePeers(st *store.State, netID string) []store.Peer {
@@ -503,28 +507,7 @@ func NftRuleset(st *store.State, env Env) string {
 	if len(nat) == 0 {
 		nat = []string{"# no NAT networks"}
 	}
-	// VPN-only dashboard: it listens on the VPN server addresses, which other hosts on the WAN
-	// segment could still address directly. Only accept it from the tunnels and loopback.
-	input := ""
-	if st.Settings.DashboardAccess == store.AccessVPN && env.DashPort > 0 {
-		var a4, a6 []string
-		for _, n := range st.Networks {
-			a4 = append(a4, store.ServerAddr(n.CIDR).String())
-			if n.CIDR6 != "" {
-				a6 = append(a6, store.ServerAddr(n.CIDR6).String())
-			}
-		}
-		from := set(append([]string{strconv.Quote("lo")}, ifs...))
-		in := []string{fmt.Sprintf("tcp dport %d ip daddr %s iifname != %s drop", env.DashPort, set(a4), from)}
-		if len(a6) > 0 {
-			in = append(in, fmt.Sprintf("tcp dport %d ip6 daddr %s iifname != %s drop", env.DashPort, set(a6), from))
-		}
-		input = fmt.Sprintf(`  chain input {
-    type filter hook input priority filter - 5; policy accept;
-%s
-  }
-`, "    "+strings.Join(in, "\n    "))
-	}
+	input := inputChain(st, env, ifs)
 	ind := func(l []string) string { return "    " + strings.Join(l, "\n    ") }
 	prerouting := ""
 	if len(pre) > 0 {
@@ -554,6 +537,125 @@ table inet wgdash {
 }
 `, ind(fwd), prerouting, input, ind(nat), allIfaces, allIfaces)
 }
+
+// HostOpenPorts returns what the host firewall lets in from the internet, and why.
+func HostOpenPorts(st *store.State, env Env) (ssh, tcp, udp []string) {
+	ssh = dedupe(env.SSHPorts)
+	if len(ssh) == 0 {
+		ssh = []string{"22"} // never guess that SSH is unused
+	}
+	if env.DashPublicBind && env.DashPort > 0 {
+		tcp = append(tcp, strconv.Itoa(env.DashPort))
+	}
+	if st.Settings.DashboardAccess == store.AccessPublic && env.DashTLS {
+		tcp = append(tcp, "443")
+	}
+	for _, n := range st.Networks {
+		udp = append(udp, strconv.Itoa(n.Port))
+	}
+	for _, op := range st.Settings.Host.OpenPorts {
+		proto, port, _ := strings.Cut(op, "/")
+		if proto == "tcp" {
+			tcp = append(tcp, port)
+		} else {
+			udp = append(udp, port)
+		}
+	}
+	return ssh, dedupe(tcp), dedupe(udp)
+}
+
+// inputChain renders the rules for traffic addressed to the VPS itself.
+//
+// Without the host firewall it only shields a VPN-only dashboard. With it, the chain drops
+// every new connection that is not explicitly let in. A drop here is final whatever other
+// firewall tables say, so SSH is always let in.
+func inputChain(st *store.State, env Env, ifs []string) string {
+	h := st.Settings.Host
+	var in []string
+	// VPN-only dashboard: it listens on the VPN server addresses, which other hosts on the WAN
+	// segment could still address directly. Only accept it from the tunnels and loopback.
+	if st.Settings.DashboardAccess == store.AccessVPN && env.DashPort > 0 && len(ifs) > 0 {
+		var a4, a6 []string
+		for _, n := range st.Networks {
+			a4 = append(a4, store.ServerAddr(n.CIDR).String())
+			if n.CIDR6 != "" {
+				a6 = append(a6, store.ServerAddr(n.CIDR6).String())
+			}
+		}
+		from := set(append([]string{strconv.Quote("lo")}, ifs...))
+		in = append(in, fmt.Sprintf("tcp dport %d ip daddr %s iifname != %s drop", env.DashPort, set(a4), from))
+		if len(a6) > 0 {
+			in = append(in, fmt.Sprintf("tcp dport %d ip6 daddr %s iifname != %s drop", env.DashPort, set(a6), from))
+		}
+	}
+	if !h.Firewall {
+		if len(in) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(`  chain input {
+    type filter hook input priority filter - 5; policy accept;
+%s
+  }
+`, "    "+strings.Join(in, "\n    "))
+	}
+
+	ssh, tcp, udp := HostOpenPorts(st, env)
+	rules := []string{
+		"ct state established,related accept",
+		"ct state invalid drop",
+		`iifname "lo" accept`,
+	}
+	rules = append(rules, in...)
+	rules = append(rules,
+		"icmp type echo-request limit rate 20/second burst 40 packets accept",
+		"icmp type { destination-unreachable, time-exceeded, parameter-problem } accept",
+		// neighbour discovery, router advertisements and path MTU discovery must keep working
+		"icmpv6 type echo-request limit rate 20/second burst 40 packets accept",
+		"icmpv6 type != echo-request accept",
+		"udp sport 67 udp dport 68 accept",
+		"ip6 saddr fe80::/10 udp dport 546 accept",
+	)
+	sets := ""
+	if h.SSHGuard {
+		sets = `  set ssh_guard4 {
+    type ipv4_addr; size 65536; flags dynamic, timeout; timeout 10m;
+  }
+  set ssh_guard6 {
+    type ipv6_addr; size 65536; flags dynamic, timeout; timeout 10m;
+  }
+`
+		wanOnly := ""
+		if len(ifs) > 0 {
+			wanOnly = "iifname != " + set(ifs) + " "
+		}
+		rules = append(rules,
+			fmt.Sprintf("%stcp dport %s ct state new add @ssh_guard4 { ip saddr limit rate over %s } drop", wanOnly, set(ssh), SSHGuardRate),
+			fmt.Sprintf("%stcp dport %s ct state new add @ssh_guard6 { ip6 saddr limit rate over %s } drop", wanOnly, set(ssh), SSHGuardRate))
+	}
+	rules = append(rules, fmt.Sprintf("tcp dport %s accept", set(ssh)))
+	if len(tcp) > 0 {
+		rules = append(rules, fmt.Sprintf("tcp dport %s accept", set(tcp)))
+	}
+	if len(udp) > 0 {
+		rules = append(rules, fmt.Sprintf("udp dport %s accept", set(udp)))
+	}
+	if len(ifs) > 0 {
+		vpn := set(ifs)
+		if h.TrustVPN {
+			rules = append(rules, fmt.Sprintf("iifname %s accept", vpn))
+		} else if st.Settings.DashboardAccess == store.AccessVPN && env.DashPort > 0 {
+			rules = append(rules, fmt.Sprintf("iifname %s tcp dport %d accept", vpn, env.DashPort))
+		}
+	}
+	return sets + fmt.Sprintf(`  chain input {
+    type filter hook input priority filter - 5; policy drop;
+%s
+  }
+`, "    "+strings.Join(rules, "\n    "))
+}
+
+// SSHGuardRate is how many new SSH connections one address may open before it is dropped.
+const SSHGuardRate = "10/minute burst 10 packets"
 
 func sortPair(a, b string) [2]string {
 	if a > b {
