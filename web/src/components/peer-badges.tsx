@@ -1,0 +1,104 @@
+import { GlobeIcon, HouseIcon, ShieldOffIcon, RouteIcon, WifiOffIcon, CircleSlashIcon } from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import type { AppState, Peer } from "@/lib/api"
+
+const routingLabel = { full: "full tunnel", split: "split tunnel", custom: "custom" } as const
+
+export function RoutingBadges({ peer: p }: { peer: Peer }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {p.is_exit ? (
+        <Badge variant="warning">
+          <RouteIcon /> exit node
+        </Badge>
+      ) : (
+        <Badge variant="secondary">{routingLabel[p.effective_routing]}</Badge>
+      )}
+      {p.no_internet && (
+        <Badge variant="outline" className="text-muted-foreground">
+          <WifiOffIcon /> no internet
+        </Badge>
+      )}
+      {p.public_ipv4_resolved && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge variant="success" className="font-mono">
+              <GlobeIcon /> {p.public_ipv4_resolved}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>VPS public IPv4 forwarded 1:1 to this peer</TooltipContent>
+        </Tooltip>
+      )}
+      {p.public_ipv4 && !p.public_ipv4_resolved && (
+        <Badge variant="destructive">
+          <GlobeIcon /> no WAN IPv4
+        </Badge>
+      )}
+      {p.public_prefixes.map((pp) => (
+        <Tooltip key={pp}>
+          <TooltipTrigger asChild>
+            <Badge variant="success" className="font-mono">
+              <GlobeIcon /> {pp}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>Public prefix routed to this peer – no NAT</TooltipContent>
+        </Tooltip>
+      ))}
+      {p.routed_subnets.length > 0 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge variant="outline" className="font-mono">
+              <HouseIcon /> {p.routed_subnets.join(", ")}
+              <span className="font-sans text-muted-foreground">· {p.site_nat ? "NAT" : "routed"}</span>
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>LAN behind this peer</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
+export function InternetBadge({ peer: p, state }: { peer: Peer; state: AppState }) {
+  switch (p.internet) {
+    case "vps":
+      return (
+        <Badge variant="success">
+          <GlobeIcon /> via VPS
+        </Badge>
+      )
+    case "exit": {
+      const n = state.networks.find((x) => x.id === p.network_id)
+      const ex = state.peers.find((x) => x.id === n?.exit_peer_id)
+      return (
+        <Badge variant="warning">
+          <RouteIcon /> via {ex?.name ?? "exit"}
+        </Badge>
+      )
+    }
+    case "exit-node":
+      return (
+        <Badge variant="warning">
+          <RouteIcon /> exit node
+        </Badge>
+      )
+    case "blocked":
+      return (
+        <Badge variant="destructive">
+          <CircleSlashIcon /> blocked
+        </Badge>
+      )
+    default:
+      return p.no_internet ? (
+        <Badge variant="outline" className="text-muted-foreground">
+          <ShieldOffIcon /> not via VPN
+        </Badge>
+      ) : (
+        <Badge variant="outline" className="text-muted-foreground">
+          own connection
+        </Badge>
+      )
+  }
+}

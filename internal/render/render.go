@@ -1,0 +1,605 @@
+// Package render turns state into WireGuard configs, an nftables ruleset and ip commands.
+// It never touches the system, so it is easy to test and to preview in the dashboard.
+//
+// Routing model:
+//   - Each network is one WireGuard interface with its own subnet (v4 + optional v6).
+//   - Egress decides where a network's internet-bound traffic goes:
+//     nat  – masqueraded out of the VPS WAN interface
+//     peer – policy-routed into the tunnel to an exit peer (which gets AllowedIPs 0.0.0.0/0)
+//     none – dropped (private mesh only)
+//   - Links allow forwarding between two networks (both directions).
+//   - A peer can advertise routed subnets (site-to-site). The VPS routes them into the
+//     tunnel and every network that can reach the peer's network gets them in split mode.
+//   - A peer can have internet blocked (NoInternet) independently of its network.
+//   - A peer can receive the VPS's public IPv4 (1:1 DNAT of every port the VPS itself does not
+//     use, SNAT of its outbound traffic to that address) and routed public prefixes (no NAT,
+//     inbound allowed) – a fully transparent "static IP" for e.g. a home router.
+//   - New connections from the internet into the VPN are dropped unless they target a
+//     forwarded public IPv4 or a routed public prefix.
+//   - Isolate blocks peer-to-peer traffic inside a network.
+package render
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/9zigen/wireguard-vps/internal/store"
+)
+
+const (
+	RouteProto   = "177" // tag on every route we install, so we only flush ours
+	RulePrioBase = 20000 // ip rule priorities 20000..20999 belong to wgdash
+	TableBase    = 51800 // routing tables for exit-peer egress
+	IfaceAlias   = "wgdash-managed"
+)
+
+// Env is what render needs to know about the host.
+type Env struct {
+	WAN      string   // WAN interface
+	WANAddr4 string   // primary IPv4 on the WAN interface (target of "auto" public IPv4)
+	KeepTCP  []string // ports/ranges that stay on the VPS when its IPv4 is forwarded
+	KeepUDP  []string
+}
+
+func ActivePeers(st *store.State, netID string) []store.Peer {
+	var out []store.Peer
+	for _, p := range st.Peers {
+		if p.Enabled && (netID == "" || p.NetworkID == netID) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func ReachableNetworkIDs(st *store.State, netID string) []string {
+	ids := []string{netID}
+	for _, l := range st.Links {
+		if l[0] == netID {
+			ids = append(ids, l[1])
+		} else if l[1] == netID {
+			ids = append(ids, l[0])
+		}
+	}
+	return ids
+}
+
+func ExitPeer(st *store.State, n *store.Network) *store.Peer {
+	if n.Egress != store.EgressPeer || n.ExitPeerID == "" {
+		return nil
+	}
+	p := st.Peer(n.ExitPeerID)
+	if p == nil || !p.Enabled {
+		return nil
+	}
+	return p
+}
+
+func IsExit(st *store.State, p *store.Peer) bool {
+	for _, n := range st.Networks {
+		if n.Egress == store.EgressPeer && n.ExitPeerID == p.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// PublicIPv4 resolves the VPS address forwarded to p ("" if none).
+func PublicIPv4(p *store.Peer, env Env) string {
+	if p.PublicIPv4 == "auto" {
+		return env.WANAddr4
+	}
+	return p.PublicIPv4
+}
+
+func is6(cidr string) bool { return strings.Contains(cidr, ":") }
+
+func split46(cidrs []string) (v4, v6 []string) {
+	for _, c := range cidrs {
+		if is6(c) {
+			v6 = append(v6, c)
+		} else {
+			v4 = append(v4, c)
+		}
+	}
+	return
+}
+
+// ----------------------------------------------------------------- server side
+
+func ServerAllowedIPs(st *store.State, p *store.Peer) []string {
+	ips := []string{p.Address + "/32"}
+	if p.Address6 != "" {
+		ips = append(ips, p.Address6+"/128")
+	}
+	ips = append(ips, p.RoutedSubnets...)
+	ips = append(ips, p.PublicPrefixes...)
+	if IsExit(st, p) {
+		ips = append(ips, "0.0.0.0/0", "::/0")
+	}
+	return ips
+}
+
+// ServerConf renders the interface config in `wg setconf` format (no wg-quick keys).
+func ServerConf(st *store.State, n *store.Network) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nListenPort = %d\n\n", n.PrivateKey, n.Port)
+	for _, p := range ActivePeers(st, n.ID) {
+		fmt.Fprintf(&b, "# %s (%s)\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\n\n",
+			p.Name, p.ID, p.PublicKey, p.PSK, strings.Join(ServerAllowedIPs(st, &p), ", "))
+	}
+	return b.String()
+}
+
+// ----------------------------------------------------------------- client side
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// SplitAllowedIPs is everything a peer can reach through the VPS, excluding the internet.
+func SplitAllowedIPs(st *store.State, p *store.Peer) []string {
+	var out []string
+	for _, nid := range ReachableNetworkIDs(st, p.NetworkID) {
+		n := st.Network(nid)
+		out = append(out, n.CIDR)
+		if n.CIDR6 != "" {
+			out = append(out, n.CIDR6)
+		}
+		for _, o := range ActivePeers(st, nid) {
+			if o.ID != p.ID {
+				out = append(out, o.RoutedSubnets...)
+				out = append(out, o.PublicPrefixes...)
+			}
+		}
+	}
+	return dedupe(out)
+}
+
+// EffectiveRouting is the routing mode actually used: full tunnel degrades to split when the
+// peer cannot reach the internet through the VPN anyway, and exit nodes are always split.
+func EffectiveRouting(st *store.State, p *store.Peer) string {
+	if IsExit(st, p) {
+		return store.RoutingSplit
+	}
+	if p.Routing == store.RoutingFull {
+		if n := st.Network(p.NetworkID); p.NoInternet || (n != nil && n.Egress == store.EgressNone) {
+			return store.RoutingSplit
+		}
+	}
+	return p.Routing
+}
+
+func ClientAllowedIPs(st *store.State, p *store.Peer) []string {
+	switch EffectiveRouting(st, p) {
+	case store.RoutingFull:
+		return []string{"0.0.0.0/0", "::/0"}
+	case store.RoutingCustom:
+		return append([]string{}, p.ClientAllowedIPs...)
+	default:
+		return dedupe(append(SplitAllowedIPs(st, p), p.ClientAllowedIPs...))
+	}
+}
+
+func ClientConf(st *store.State, p *store.Peer, env Env) string {
+	n := st.Network(p.NetworkID)
+	s := st.Settings
+	endpoint := s.Endpoint
+	if endpoint == "" {
+		endpoint = "<VPS_PUBLIC_IP>"
+	}
+	if strings.Contains(endpoint, ":") && !strings.HasPrefix(endpoint, "[") {
+		endpoint = "[" + endpoint + "]"
+	}
+	addrs := []string{p.Address + "/32"}
+	if p.Address6 != "" {
+		addrs = append(addrs, p.Address6+"/128")
+	}
+	dns := firstNonEmpty(p.DNS, n.DNS, s.DefaultDNS)
+	priv := p.PrivateKey
+	if priv == "" {
+		priv = "<YOUR_PRIVATE_KEY>"
+	}
+	mtu := n.MTU
+	if mtu == 0 {
+		mtu = 1420
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# wgdash peer: %s  network: %s (%s)\n", p.Name, n.Name, n.Iface)
+	if pub := PublicIPv4(p, env); pub != "" {
+		fmt.Fprintf(&b, "# Public IPv4 %s: inbound traffic is forwarded to this peer (except ports kept on the VPS),\n", pub)
+		b.WriteString("# and its outbound traffic leaves from that address.\n")
+	}
+	for _, pp := range p.PublicPrefixes {
+		fmt.Fprintf(&b, "# Public prefix %s is routed to this peer without NAT – assign it to your LAN.\n", pp)
+	}
+	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nAddress = %s\n", priv, strings.Join(addrs, ", "))
+	if dns != "" {
+		fmt.Fprintf(&b, "DNS = %s\n", dns)
+	}
+	fmt.Fprintf(&b, "MTU = %d\n", mtu)
+
+	exit := IsExit(st, p)
+	if exit || len(p.RoutedSubnets) > 0 || len(p.PublicPrefixes) > 0 {
+		// Linux peers running wg-quick: forward (and optionally NAT) traffic from the tunnel.
+		b.WriteString("# This peer forwards traffic for the VPN (exit node / site gateway).\n")
+		b.WriteString("PostUp = sysctl -qw net.ipv4.ip_forward=1\n")
+		if len(p.PublicPrefixes) > 0 || n.CIDR6 != "" {
+			b.WriteString("PostUp = sysctl -qw net.ipv6.conf.all.forwarding=1\n")
+		}
+		b.WriteString("PostUp = iptables -I FORWARD -i %i -j ACCEPT; iptables -I FORWARD -o %i -j ACCEPT\n")
+		b.WriteString("PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT\n")
+		if len(p.PublicPrefixes) > 0 {
+			b.WriteString("PostUp = ip6tables -I FORWARD -i %i -j ACCEPT; ip6tables -I FORWARD -o %i -j ACCEPT\n")
+			b.WriteString("PostDown = ip6tables -D FORWARD -i %i -j ACCEPT; ip6tables -D FORWARD -o %i -j ACCEPT\n")
+		}
+		if exit || (len(p.RoutedSubnets) > 0 && p.SiteNAT) {
+			fmt.Fprintf(&b, "PostUp = iptables -t nat -A POSTROUTING -s %s ! -o %%i -j MASQUERADE\n", n.CIDR)
+			fmt.Fprintf(&b, "PostDown = iptables -t nat -D POSTROUTING -s %s ! -o %%i -j MASQUERADE\n", n.CIDR)
+			if n.CIDR6 != "" {
+				fmt.Fprintf(&b, "PostUp = ip6tables -t nat -A POSTROUTING -s %s ! -o %%i -j MASQUERADE\n", n.CIDR6)
+				fmt.Fprintf(&b, "PostDown = ip6tables -t nat -D POSTROUTING -s %s ! -o %%i -j MASQUERADE\n", n.CIDR6)
+			}
+		}
+	}
+	fmt.Fprintf(&b, "\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s:%d\nAllowedIPs = %s\n",
+		n.PublicKey, p.PSK, endpoint, n.Port, strings.Join(ClientAllowedIPs(st, p), ", "))
+	if p.Keepalive > 0 {
+		fmt.Fprintf(&b, "PersistentKeepalive = %d\n", p.Keepalive)
+	}
+	return b.String()
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// ----------------------------------------------------------------- reachability
+
+// Internet describes how a peer reaches the internet:
+// "vps" (through the VPS), "exit" (through the network's exit peer), "local" (its own
+// connection – not through the VPN), "blocked" (full tunnel but no working egress) or
+// "exit-node" (it is the exit).
+func Internet(st *store.State, p *store.Peer) string {
+	if IsExit(st, p) {
+		return "exit-node"
+	}
+	if !slices.Contains(ClientAllowedIPs(st, p), "0.0.0.0/0") {
+		return "local"
+	}
+	n := st.Network(p.NetworkID)
+	switch n.Egress {
+	case store.EgressNAT:
+		return "vps"
+	case store.EgressPeer:
+		if ExitPeer(st, n) != nil {
+			return "exit"
+		}
+	}
+	return "blocked"
+}
+
+func related(st *store.State, a, b *store.Peer) bool {
+	if a.NetworkID == b.NetworkID {
+		return !st.Network(a.NetworkID).Isolate
+	}
+	return slices.Contains(ReachableNetworkIDs(st, a.NetworkID), b.NetworkID)
+}
+
+// Reaches lists the peers whose tunnel address p can open connections to.
+func Reaches(st *store.State, p *store.Peer) []string {
+	out := []string{}
+	if !p.Enabled {
+		return out
+	}
+	var allowed []netip.Prefix
+	for _, c := range ClientAllowedIPs(st, p) {
+		if pf, err := netip.ParsePrefix(c); err == nil {
+			allowed = append(allowed, pf)
+		}
+	}
+	for i := range st.Peers {
+		o := &st.Peers[i]
+		if o.ID == p.ID || !o.Enabled || !related(st, p, o) {
+			continue
+		}
+		a, err := netip.ParseAddr(o.Address)
+		if err != nil {
+			continue
+		}
+		for _, pf := range allowed {
+			if pf.Contains(a) {
+				out = append(out, o.ID)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ----------------------------------------------------------------- nftables
+
+func set(items []string) string { return "{ " + strings.Join(items, ", ") + " }" }
+
+// KeepPorts returns the ports that stay on the VPS when its IPv4 is forwarded to a peer:
+// the WireGuard listen ports, plus env (listening sockets) and settings.
+func KeepPorts(st *store.State, env Env) (tcp, udp []string) {
+	tcp = append(tcp, env.KeepTCP...)
+	udp = append(udp, env.KeepUDP...)
+	for _, n := range st.Networks {
+		udp = append(udp, strconv.Itoa(n.Port))
+	}
+	for _, kp := range st.Settings.KeepPorts {
+		proto, port, _ := strings.Cut(kp, "/")
+		if proto == "tcp" {
+			tcp = append(tcp, port)
+		} else {
+			udp = append(udp, port)
+		}
+	}
+	sortPorts := func(l []string) []string {
+		l = dedupe(l)
+		slices.SortFunc(l, func(a, b string) int {
+			ai, _ := strconv.Atoi(strings.SplitN(a, "-", 2)[0])
+			bi, _ := strconv.Atoi(strings.SplitN(b, "-", 2)[0])
+			return ai - bi
+		})
+		return l
+	}
+	return sortPorts(tcp), sortPorts(udp)
+}
+
+func NftRuleset(st *store.State, env Env) string {
+	wan := env.WAN
+	var ifs []string
+	for _, n := range st.Networks {
+		ifs = append(ifs, strconv.Quote(n.Iface))
+	}
+	allIfaces := set(ifs)
+	linked := map[[2]string]bool{}
+	for _, l := range st.Links {
+		linked[sortPair(l[0], l[1])] = true
+	}
+	ifaceOf := func(p *store.Peer) string { return strconv.Quote(st.Network(p.NetworkID).Iface) }
+
+	// everything reachable through the VPN (destinations a "no internet" peer may use)
+	var internal []string
+	for _, n := range st.Networks {
+		internal = append(internal, n.CIDR)
+		if n.CIDR6 != "" {
+			internal = append(internal, n.CIDR6)
+		}
+	}
+	for _, p := range ActivePeers(st, "") {
+		internal = append(internal, p.RoutedSubnets...)
+		internal = append(internal, p.PublicPrefixes...)
+	}
+	internal4, internal6 := split46(dedupe(internal))
+
+	type pubPeer struct {
+		p   store.Peer
+		pub string
+	}
+	var pubs []pubPeer
+	for _, p := range ActivePeers(st, "") {
+		if pub := PublicIPv4(&p, env); pub != "" {
+			pubs = append(pubs, pubPeer{p, pub})
+		}
+	}
+
+	fwd := []string{"ct state established,related accept", "ct state invalid drop"}
+	var pre, nat []string
+
+	if wan != "" {
+		w := strconv.Quote(wan)
+		// inbound from the internet: only to forwarded public IPv4s and routed public prefixes
+		for _, p := range ActivePeers(st, "") {
+			v4, v6 := split46(p.PublicPrefixes)
+			if len(v4) > 0 {
+				fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s ip daddr %s accept", w, ifaceOf(&p), set(v4)))
+			}
+			if len(v6) > 0 {
+				fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s ip6 daddr %s accept", w, ifaceOf(&p), set(v6)))
+			}
+		}
+		if len(pubs) > 0 {
+			fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s ct status dnat accept", w, allIfaces))
+		}
+		fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s drop", w, allIfaces))
+
+		keepTCP, keepUDP := KeepPorts(st, env)
+		for _, pp := range pubs {
+			if len(keepTCP) > 0 {
+				pre = append(pre, fmt.Sprintf("ip daddr %s tcp dport %s return", pp.pub, set(keepTCP)))
+			}
+			if len(keepUDP) > 0 {
+				pre = append(pre, fmt.Sprintf("ip daddr %s udp dport %s return", pp.pub, set(keepUDP)))
+			}
+			// from the internet, and hairpin from other VPN peers
+			pre = append(pre, fmt.Sprintf("iifname %s ip daddr %s dnat ip to %s",
+				set(append([]string{w}, ifs...)), pp.pub, pp.p.Address))
+			src4, _ := split46(append([]string{pp.p.Address + "/32"}, pp.p.RoutedSubnets...))
+			nat = append(nat, fmt.Sprintf("oifname %s ip saddr %s snat ip to %s", w, set(src4), pp.pub))
+		}
+	}
+
+	// peers without internet: only VPN destinations
+	for _, p := range ActivePeers(st, "") {
+		if !p.NoInternet {
+			continue
+		}
+		srcs := append([]string{p.Address + "/32"}, p.RoutedSubnets...)
+		if p.Address6 != "" {
+			srcs = append(srcs, p.Address6+"/128")
+		}
+		s4, s6 := split46(srcs)
+		fwd = append(fwd, fmt.Sprintf("iifname %s ip saddr %s ip daddr != %s drop", ifaceOf(&p), set(s4), set(internal4)))
+		if len(s6) > 0 {
+			if len(internal6) > 0 {
+				fwd = append(fwd, fmt.Sprintf("iifname %s ip6 saddr %s ip6 daddr != %s drop", ifaceOf(&p), set(s6), set(internal6)))
+			} else {
+				fwd = append(fwd, fmt.Sprintf("iifname %s ip6 saddr %s drop", ifaceOf(&p), set(s6)))
+			}
+		}
+	}
+
+	for _, n := range st.Networks {
+		i := strconv.Quote(n.Iface)
+		if n.Isolate {
+			fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s ip saddr %s ip daddr %s drop", i, i, n.CIDR, n.CIDR))
+			if n.CIDR6 != "" {
+				fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s ip6 saddr %s ip6 daddr %s drop", i, i, n.CIDR6, n.CIDR6))
+			}
+		}
+		fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s accept", i, i))
+		for _, o := range st.Networks {
+			if o.ID == n.ID {
+				continue
+			}
+			verdict := "drop"
+			if linked[sortPair(n.ID, o.ID)] {
+				verdict = "accept"
+			}
+			fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s %s", i, strconv.Quote(o.Iface), verdict))
+		}
+		if n.Egress == store.EgressNAT && wan != "" {
+			w := strconv.Quote(wan)
+			fwd = append(fwd, fmt.Sprintf("iifname %s oifname %s accept", i, w))
+			src4, src6 := []string{n.CIDR}, []string{}
+			if n.CIDR6 != "" {
+				src6 = append(src6, n.CIDR6)
+			}
+			for _, p := range ActivePeers(st, n.ID) {
+				r4, r6 := split46(p.RoutedSubnets)
+				src4, src6 = append(src4, r4...), append(src6, r6...)
+			}
+			nat = append(nat, fmt.Sprintf("oifname %s ip saddr %s masquerade", w, set(src4)))
+			if len(src6) > 0 {
+				nat = append(nat, fmt.Sprintf("oifname %s ip6 saddr %s masquerade", w, set(src6)))
+			}
+		} else {
+			// egress=peer leaves via the same wg iface (allowed above); anything else is blocked
+			fwd = append(fwd, fmt.Sprintf("iifname %s oifname != %s drop", i, allIfaces))
+		}
+	}
+
+	if len(nat) == 0 {
+		nat = []string{"# no NAT networks"}
+	}
+	ind := func(l []string) string { return "    " + strings.Join(l, "\n    ") }
+	prerouting := ""
+	if len(pre) > 0 {
+		prerouting = fmt.Sprintf(`  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+%s
+  }
+`, ind(pre))
+	}
+	return fmt.Sprintf(`# generated by wgdash - do not edit
+add table inet wgdash
+delete table inet wgdash
+table inet wgdash {
+  chain forward {
+    type filter hook forward priority filter - 5; policy accept;
+%s
+  }
+%s  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+%s
+  }
+  chain mss {
+    type filter hook forward priority mangle; policy accept;
+    oifname %s tcp flags syn tcp option maxseg size set rt mtu
+    iifname %s tcp flags syn tcp option maxseg size set rt mtu
+  }
+}
+`, ind(fwd), prerouting, ind(nat), allIfaces, allIfaces)
+}
+
+func sortPair(a, b string) [2]string {
+	if a > b {
+		return [2]string{b, a}
+	}
+	return [2]string{a, b}
+}
+
+// ----------------------------------------------------------------- ip plan
+
+func prefixLen(cidr string) int { return netip.MustParsePrefix(cidr).Bits() }
+
+func IfaceCommands(n *store.Network, confPath string) [][]string {
+	i := n.Iface
+	mtu := n.MTU
+	if mtu == 0 {
+		mtu = 1420
+	}
+	cmds := [][]string{
+		{"ip", "link", "set", "dev", i, "alias", IfaceAlias},
+		{"wg", "syncconf", i, confPath},
+		{"ip", "address", "flush", "dev", i},
+		{"ip", "address", "add", fmt.Sprintf("%s/%d", store.ServerAddr(n.CIDR), prefixLen(n.CIDR)), "dev", i},
+	}
+	if n.CIDR6 != "" {
+		cmds = append(cmds, []string{"ip", "-6", "address", "add",
+			fmt.Sprintf("%s/%d", store.ServerAddr(n.CIDR6), prefixLen(n.CIDR6)), "dev", i})
+	}
+	return append(cmds, []string{"ip", "link", "set", "dev", i, "mtu", strconv.Itoa(mtu), "up"})
+}
+
+// RouteCommands returns routes for site subnets and public prefixes, and policy routing for
+// exit-peer egress. Run after flushing routes with proto RouteProto and our rule priorities.
+func RouteCommands(st *store.State) [][]string {
+	var cmds [][]string
+	for idx := range st.Networks {
+		n := &st.Networks[idx]
+		for _, p := range ActivePeers(st, n.ID) {
+			for _, s := range append(append([]string{}, p.RoutedSubnets...), p.PublicPrefixes...) {
+				fam := "-4"
+				if is6(s) {
+					fam = "-6"
+				}
+				cmds = append(cmds, []string{"ip", fam, "route", "replace", s, "dev", n.Iface, "proto", RouteProto})
+			}
+		}
+		ep := ExitPeer(st, n)
+		if ep == nil {
+			continue
+		}
+		table := strconv.Itoa(TableBase + idx)
+		prio := RulePrioBase + idx*10
+		type fam struct{ flag, cidr, epIP, def string }
+		fams := []fam{{"-4", n.CIDR, ep.Address + "/32", "0.0.0.0/0"}}
+		if n.CIDR6 != "" && ep.Address6 != "" {
+			fams = append(fams, fam{"-6", n.CIDR6, ep.Address6 + "/128", "::/0"})
+		}
+		for _, f := range fams {
+			cmds = append(cmds,
+				[]string{"ip", f.flag, "route", "replace", f.def, "dev", n.Iface, "table", table, "proto", RouteProto},
+				// the exit peer's own traffic must not loop back into itself
+				[]string{"ip", f.flag, "rule", "add", "from", f.epIP, "lookup", "main", "priority", strconv.Itoa(prio)},
+				// specific routes (other VPN nets, site subnets, local LANs) still win
+				[]string{"ip", f.flag, "rule", "add", "from", f.cidr, "lookup", "main", "suppress_prefixlength", "0",
+					"priority", strconv.Itoa(prio + 1)},
+				// everything else from this network goes to the exit peer
+				[]string{"ip", f.flag, "rule", "add", "from", f.cidr, "lookup", table, "priority", strconv.Itoa(prio + 2)},
+			)
+		}
+	}
+	return cmds
+}

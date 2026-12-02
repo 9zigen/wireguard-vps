@@ -1,0 +1,541 @@
+// Package api serves the JSON API and the embedded React dashboard.
+package api
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/9zigen/wireguard-vps/internal/render"
+	"github.com/9zigen/wireguard-vps/internal/store"
+	"github.com/9zigen/wireguard-vps/internal/system"
+)
+
+const (
+	cookieName = "wgdash"
+	sessionTTL = 12 * time.Hour
+)
+
+type Server struct {
+	Store        *store.Store
+	Sys          *system.System
+	Static       fs.FS // built frontend (may be nil)
+	SecureCookie bool
+
+	mu        sync.Mutex
+	lastApply ApplyResult
+	fails     map[string][]time.Time
+}
+
+type ApplyResult struct {
+	Errors []string `json:"errors"`
+	At     int64    `json:"at"`
+}
+
+func New(st *store.Store, sys *system.System, static fs.FS, secure bool) *Server {
+	return &Server{Store: st, Sys: sys, Static: static, SecureCookie: secure,
+		fails: map[string][]time.Time{}, lastApply: ApplyResult{Errors: []string{}}}
+}
+
+// ApplyNow pushes the current state to the host.
+func (s *Server) ApplyNow() []string {
+	errs := s.Sys.Apply(s.Store.Snapshot())
+	s.mu.Lock()
+	s.lastApply = ApplyResult{Errors: errs, At: time.Now().Unix()}
+	s.mu.Unlock()
+	for _, e := range errs {
+		log.Printf("apply: %s", e)
+	}
+	return errs
+}
+
+// ------------------------------------------------------------------ http plumbing
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var ve *store.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		writeJSON(w, 400, map[string]string{"detail": ve.Msg})
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, 404, map[string]string{"detail": "not found"})
+	default:
+		log.Printf("error: %v", err)
+		writeJSON(w, 500, map[string]string{"detail": err.Error()})
+	}
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeJSON(w, 400, map[string]string{"detail": "invalid JSON: " + err.Error()})
+		return false
+	}
+	return true
+}
+
+// result applies the new state and reports the outcome of a mutation.
+func (s *Server) result(w http.ResponseWriter, extra map[string]any) {
+	errs := s.ApplyNow()
+	out := map[string]any{"ok": len(errs) == 0, "apply_errors": errs}
+	for k, v := range extra {
+		out[k] = v
+	}
+	writeJSON(w, 200, out)
+}
+
+// ------------------------------------------------------------------ auth
+
+func (s *Server) sign(payload string) string {
+	m := hmac.New(sha256.New, []byte(s.Store.Snapshot().Settings.Secret))
+	m.Write([]byte(payload))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (s *Server) makeToken() string {
+	nonce := make([]byte, 8)
+	_, _ = rand.Read(nonce)
+	p := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10) + "." + hex.EncodeToString(nonce)
+	return p + "." + s.sign(p)
+}
+
+func (s *Server) checkToken(tok string) bool {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || exp < time.Now().Unix() {
+		return false
+	}
+	return hmac.Equal([]byte(parts[2]), []byte(s.sign(parts[0]+"."+parts[1])))
+}
+
+func (s *Server) setSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.makeToken(), Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		HttpOnly: true, Secure: s.SecureCookie, SameSite: http.SameSiteStrictMode})
+}
+
+// auth wraps a handler: valid session required; mutations need the X-WGDash header (CSRF).
+func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(cookieName)
+		if err != nil || !s.checkToken(c.Value) {
+			writeJSON(w, 401, map[string]string{"detail": "not logged in"})
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-WGDash") != "1" {
+			writeJSON(w, 403, map[string]string{"detail": "missing X-WGDash header"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	ip := clientIP(r)
+	s.mu.Lock()
+	var recent []time.Time
+	for _, t := range s.fails[ip] {
+		if time.Since(t) < 5*time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	s.fails[ip] = recent
+	s.mu.Unlock()
+	if len(recent) >= 10 {
+		writeJSON(w, 429, map[string]string{"detail": "too many attempts, try again later"})
+		return
+	}
+	if !store.VerifyPassword(body.Password, s.Store.Snapshot().Settings.AdminHash) {
+		s.mu.Lock()
+		s.fails[ip] = append(s.fails[ip], time.Now())
+		s.mu.Unlock()
+		time.Sleep(time.Second)
+		writeJSON(w, 401, map[string]string{"detail": "wrong password"})
+		return
+	}
+	s.mu.Lock()
+	delete(s.fails, ip)
+	s.mu.Unlock()
+	s.setSession(w)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, Secure: s.SecureCookie})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ------------------------------------------------------------------ views
+
+type NetworkView struct {
+	store.Network
+	ServerIP  string `json:"server_ip"`
+	ServerIP6 string `json:"server_ip6"`
+}
+
+type PeerView struct {
+	store.Peer
+	HasPrivateKey             bool     `json:"has_private_key"`
+	IsExit                    bool     `json:"is_exit"`
+	EffectiveRouting          string   `json:"effective_routing"`
+	Internet                  string   `json:"internet"`
+	Reaches                   []string `json:"reaches"`
+	PublicIPv4Resolved        string   `json:"public_ipv4_resolved"`
+	ClientAllowedIPsEffective []string `json:"client_allowed_ips_effective"`
+	ServerAllowedIPs          []string `json:"server_allowed_ips"`
+}
+
+type SettingsView struct {
+	Endpoint    string   `json:"endpoint"`
+	WANIface    string   `json:"wan_iface"`
+	DefaultDNS  string   `json:"default_dns"`
+	KeepPorts   []string `json:"keep_ports"`
+	WANDetected string   `json:"wan_detected"`
+	WANAddrs    []string `json:"wan_addrs"` // global addresses on WAN, with prefix length
+	WANAddr4    string   `json:"wan_addr4"` // primary IPv4 ("auto" public IPv4)
+	KeepTCP     []string `json:"keep_tcp"`  // effective ports kept on the VPS
+	KeepUDP     []string `json:"keep_udp"`
+}
+
+type StateView struct {
+	Settings  SettingsView  `json:"settings"`
+	Networks  []NetworkView `json:"networks"`
+	Peers     []PeerView    `json:"peers"`
+	Links     [][2]string   `json:"links"`
+	LastApply ApplyResult   `json:"last_apply"`
+	Warnings  []string      `json:"warnings"`
+	DryRun    bool          `json:"dry_run"`
+}
+
+func (s *Server) stateView() StateView {
+	st := s.Store.Snapshot()
+	env := s.Sys.Env(st)
+	wanAddrs := s.Sys.WANAddrs(env.WAN)
+	keepTCP, keepUDP := render.KeepPorts(st, env)
+	v := StateView{Links: st.Links, DryRun: s.Sys.DryRun, Networks: []NetworkView{}, Peers: []PeerView{},
+		Warnings: warnings(st, env, wanAddrs),
+		Settings: SettingsView{Endpoint: st.Settings.Endpoint, WANIface: st.Settings.WANIface,
+			DefaultDNS: st.Settings.DefaultDNS, KeepPorts: st.Settings.KeepPorts, WANDetected: s.Sys.DetectWAN(),
+			WANAddrs: []string{}, WANAddr4: env.WANAddr4, KeepTCP: keepTCP, KeepUDP: keepUDP}}
+	if v.Settings.KeepPorts == nil {
+		v.Settings.KeepPorts = []string{}
+	}
+	for _, a := range wanAddrs {
+		v.Settings.WANAddrs = append(v.Settings.WANAddrs, a.String())
+	}
+	for _, n := range st.Networks {
+		nv := NetworkView{Network: n, ServerIP: store.ServerAddr(n.CIDR).String()}
+		if n.CIDR6 != "" {
+			nv.ServerIP6 = store.ServerAddr(n.CIDR6).String()
+		}
+		nv.PrivateKey = ""
+		v.Networks = append(v.Networks, nv)
+	}
+	for i := range st.Peers {
+		p := &st.Peers[i]
+		pv := PeerView{Peer: *p, HasPrivateKey: p.PrivateKey != "", IsExit: render.IsExit(st, p),
+			EffectiveRouting: render.EffectiveRouting(st, p), Internet: render.Internet(st, p),
+			Reaches: render.Reaches(st, p), PublicIPv4Resolved: render.PublicIPv4(p, env),
+			ClientAllowedIPsEffective: render.ClientAllowedIPs(st, p), ServerAllowedIPs: render.ServerAllowedIPs(st, p)}
+		pv.PrivateKey, pv.PSK = "", ""
+		v.Peers = append(v.Peers, pv)
+	}
+	s.mu.Lock()
+	v.LastApply = s.lastApply
+	s.mu.Unlock()
+	return v
+}
+
+// warnings flags configurations that are valid but probably will not work as intended.
+func warnings(st *store.State, env render.Env, wanAddrs []netip.Prefix) []string {
+	out := []string{}
+	for _, p := range st.Peers {
+		if !p.Enabled {
+			continue
+		}
+		switch {
+		case p.PublicIPv4 == "auto" && env.WANAddr4 == "":
+			out = append(out, fmt.Sprintf("%s: no IPv4 address found on the WAN interface to forward.", p.Name))
+		case p.PublicIPv4 != "" && p.PublicIPv4 != "auto":
+			found := false
+			for _, a := range wanAddrs {
+				found = found || a.Addr().String() == p.PublicIPv4
+			}
+			if !found {
+				out = append(out, fmt.Sprintf("%s: %s is not assigned to the WAN interface %s.", p.Name, p.PublicIPv4, env.WAN))
+			}
+		}
+		for _, pp := range p.PublicPrefixes {
+			pf, err := netip.ParsePrefix(pp)
+			if err != nil {
+				continue
+			}
+			for _, a := range wanAddrs {
+				if a.Masked().Overlaps(pf) {
+					out = append(out, fmt.Sprintf("%s: %s is inside %s, which is on-link on %s. The provider will look up those "+
+						"addresses with NDP, so traffic won't arrive unless you run an NDP proxy (e.g. ndppd) – ask your "+
+						"provider for a separately routed prefix instead.", p.Name, pp, a.Masked(), env.WAN))
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------------------------ handler
+
+var fnameRE = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+
+	mux.HandleFunc("GET /api/state", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.stateView())
+	}))
+	mux.HandleFunc("GET /api/status", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"now": time.Now().Unix(), "peers": s.Sys.Status()})
+	}))
+	mux.HandleFunc("GET /api/plan", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.Sys.BuildPlan(s.Store.Snapshot()))
+	}))
+	mux.HandleFunc("POST /api/apply", s.auth(func(w http.ResponseWriter, r *http.Request) { s.result(w, nil) }))
+
+	// networks
+	mux.HandleFunc("POST /api/networks", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in store.NetworkInput
+		if !decode(w, r, &in) {
+			return
+		}
+		id, err := s.Store.AddNetwork(in)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, map[string]any{"id": id})
+	}))
+	mux.HandleFunc("PUT /api/networks/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in store.NetworkInput
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.Store.UpdateNetwork(r.PathValue("id"), in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("DELETE /api/networks/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DeleteNetwork(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("PUT /api/links", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Links [][2]string `json:"links"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.Store.SetLinks(in.Links); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+
+	// peers
+	mux.HandleFunc("POST /api/peers", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in store.PeerInput
+		if !decode(w, r, &in) {
+			return
+		}
+		id, err := s.Store.AddPeer(in)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, map[string]any{"id": id})
+	}))
+	mux.HandleFunc("PATCH /api/peers/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in store.PeerInput
+		if !decode(w, r, &in) {
+			return
+		}
+		in.PublicKey = nil
+		if err := s.Store.UpdatePeer(r.PathValue("id"), in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("POST /api/peers/{id}/rotate", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.RotatePeerKeys(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("DELETE /api/peers/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DeletePeer(r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("GET /api/peers/{id}/config", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		st := s.Store.Snapshot()
+		p := st.Peer(r.PathValue("id"))
+		if p == nil {
+			writeErr(w, store.ErrNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Query().Get("download") == "1" {
+			name := fnameRE.ReplaceAllString(p.Name, "_")
+			if len(name) > 15 {
+				name = name[:15]
+			}
+			if name == "" {
+				name = "wg"
+			}
+			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.conf"`)
+		}
+		_, _ = w.Write([]byte(render.ClientConf(st, p, s.Sys.Env(st))))
+	}))
+
+	mux.HandleFunc("POST /api/peers/{id}/mikrotik", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var o render.MikroTikOpts
+		if !decode(w, r, &o) {
+			return
+		}
+		st := s.Store.Snapshot()
+		p := st.Peer(r.PathValue("id"))
+		if p == nil {
+			writeErr(w, store.ErrNotFound)
+			return
+		}
+		script, err := render.MikroTikScript(st, p, s.Sys.Env(st), o)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		removal, _ := render.MikroTikRemoveScript(p, o)
+		writeJSON(w, 200, map[string]string{"script": script, "removal": removal})
+	}))
+
+	// settings
+	mux.HandleFunc("PUT /api/settings", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in store.SettingsInput
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.Store.UpdateSettings(in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
+	mux.HandleFunc("POST /api/password", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Current string `json:"current"`
+			New     string `json:"new"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if !store.VerifyPassword(in.Current, s.Store.Snapshot().Settings.AdminHash) {
+			writeJSON(w, 401, map[string]string{"detail": "current password is wrong"})
+			return
+		}
+		if err := s.Store.SetPassword(in.New); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.setSession(w)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 404, map[string]string{"detail": "not found"})
+	})
+	mux.Handle("/", s.spa())
+	return securityHeaders(mux)
+}
+
+// spa serves the built frontend, falling back to index.html for client-side routes.
+func (s *Server) spa() http.Handler {
+	if s.Static == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "frontend not built – run `make web`", http.StatusNotFound)
+		})
+	}
+	files := http.FileServerFS(s.Static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path != "" {
+			if st, err := fs.Stat(s.Static, path); err == nil && !st.IsDir() {
+				if strings.HasPrefix(path, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, s.Static, "index.html")
+	})
+}
+
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+		h.ServeHTTP(w, r)
+	})
+}

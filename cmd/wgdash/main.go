@@ -1,0 +1,187 @@
+// Command wgdash is a WireGuard server manager with a web dashboard.
+//
+//	wgdash serve [-bind 127.0.0.1:8080]
+//	wgdash set-password [-stdin]
+//	wgdash set-endpoint HOST
+//	wgdash apply          re-apply state to the host
+//	wgdash down           remove all wgdash interfaces, routes, rules and the nft table
+//	wgdash peer-conf NAME print a peer's client config
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/9zigen/wireguard-vps/internal/api"
+	"github.com/9zigen/wireguard-vps/internal/render"
+	"github.com/9zigen/wireguard-vps/internal/store"
+	"github.com/9zigen/wireguard-vps/internal/system"
+	"github.com/9zigen/wireguard-vps/web"
+)
+
+var version = "dev"
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `wgdash %s – WireGuard server dashboard
+
+usage:
+  wgdash serve [-bind ADDR]   run the dashboard (and apply state on start)
+  wgdash set-password [-stdin]
+  wgdash set-endpoint HOST    public hostname/IP clients connect to
+  wgdash apply                re-apply state to the host
+  wgdash down                 remove everything wgdash created on the host
+  wgdash peer-conf NAME       print a peer's client config
+  wgdash version
+
+environment:
+  WGDASH_STATE          state file (default /var/lib/wgdash/state.json)
+  WGDASH_BIND           listen address (default 127.0.0.1:8080)
+  WGDASH_RUN_DIR        runtime dir for wg configs (default /run/wgdash)
+  WGDASH_SECURE_COOKIE  set to 1 when served over HTTPS
+  WGDASH_DRY_RUN        set to 1 to never touch the host
+`, version)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	statePath := env("WGDASH_STATE", "/var/lib/wgdash/state.json")
+	sys := system.New(env("WGDASH_RUN_DIR", "/run/wgdash"), os.Getenv("WGDASH_DRY_RUN") == "1")
+
+	open := func() *store.Store {
+		st, err := store.Open(statePath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return st
+	}
+
+	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
+	case "serve":
+		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		bind := fs.String("bind", env("WGDASH_BIND", "127.0.0.1:8080"), "listen address")
+		_ = fs.Parse(args)
+		serve(open(), sys, *bind)
+
+	case "set-password":
+		fs := flag.NewFlagSet("set-password", flag.ExitOnError)
+		stdin := fs.Bool("stdin", false, "read the password from stdin")
+		_ = fs.Parse(args)
+		pw := readPassword(*stdin)
+		if err := open().SetPassword(pw); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("password set")
+
+	case "set-endpoint":
+		if len(args) != 1 {
+			usage()
+			os.Exit(2)
+		}
+		if err := open().UpdateSettings(store.SettingsInput{Endpoint: &args[0]}); err != nil {
+			log.Fatal(err)
+		}
+
+	case "apply":
+		errs := sys.Apply(open().Snapshot())
+		for _, e := range errs {
+			fmt.Fprintln(os.Stderr, "error:", e)
+		}
+		if len(errs) > 0 {
+			os.Exit(1)
+		}
+
+	case "down":
+		sys.Teardown()
+
+	case "peer-conf":
+		if len(args) != 1 {
+			usage()
+			os.Exit(2)
+		}
+		st := open().Snapshot()
+		for i := range st.Peers {
+			if st.Peers[i].Name == args[0] || st.Peers[i].ID == args[0] {
+				fmt.Print(render.ClientConf(st, &st.Peers[i], sys.Env(st)))
+				return
+			}
+		}
+		log.Fatal("peer not found")
+
+	case "version", "-v", "--version":
+		fmt.Println(version)
+
+	default:
+		usage()
+		os.Exit(2)
+	}
+}
+
+func readPassword(fromStdin bool) string {
+	if fromStdin || !term.IsTerminal(int(os.Stdin.Fd())) {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		return strings.TrimRight(line, "\r\n")
+	}
+	fmt.Fprint(os.Stderr, "New admin password: ")
+	a, _ := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprint(os.Stderr, "\nRepeat: ")
+	b, _ := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	if string(a) != string(b) {
+		log.Fatal("passwords do not match")
+	}
+	return string(a)
+}
+
+func serve(st *store.Store, sys *system.System, bind string) {
+	srv := api.New(st, sys, web.Dist(), os.Getenv("WGDASH_SECURE_COOKIE") == "1")
+	if st.Snapshot().Settings.AdminHash == "" {
+		log.Print("WARNING: no admin password set – run `wgdash set-password`")
+	}
+	if sys.DryRun {
+		log.Print("dry-run mode: nothing will be applied to the host")
+	}
+	srv.ApplyNow()
+
+	hs := &http.Server{Addr: bind, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		log.Printf("wgdash %s listening on http://%s", version, bind)
+		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	for s := range sig {
+		if s == syscall.SIGHUP { // reload: re-apply state
+			log.Print("SIGHUP: re-applying state")
+			srv.ApplyNow()
+			continue
+		}
+		break
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = hs.Shutdown(ctx)
+}

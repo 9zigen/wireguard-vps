@@ -1,0 +1,299 @@
+package render
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strings"
+
+	"github.com/9zigen/wireguard-vps/internal/store"
+)
+
+// MikroTik export: a RouterOS 7 script that adds a *new* WireGuard interface for this peer
+// without touching anything that already exists on the router (other tunnels, the main
+// routing table, port forwards, interface lists). Every object it creates carries the
+// comment "wgdash <iface>", and the script starts by removing its own objects, so it can be
+// re-run safely. RemoveScript undoes it.
+//
+// Routing uses a dedicated table plus routing rules instead of changing the main table:
+//   - private destinations (RFC 1918, CGNAT, ULA) always use the main table, so existing
+//     private connections keep working;
+//   - the tunnel address and the public prefixes always use the VPS table;
+//   - mode "full": the LAN subnets use the VPS table too (all LAN internet via the VPS);
+//   - mode "inbound": only replies to connections that arrived through the VPS go back
+//     through it (connection mark -> routing mark); the LAN's IPv4 internet stays on the ISP.
+
+const (
+	MikroTikFull    = "full"
+	MikroTikInbound = "inbound"
+)
+
+type MikroTikOpts struct {
+	Mode        string   `json:"mode"`         // full | inbound
+	Iface       string   `json:"iface"`        // new WireGuard interface name
+	ListenPort  int      `json:"listen_port"`  // local port (must not clash with other WireGuard interfaces)
+	LANIface    string   `json:"lan_iface"`    // LAN bridge/interface (IPv6 prefix is advertised there)
+	LANSubnets  []string `json:"lan_subnets"`  // IPv4 LAN subnets (mode full)
+	IPv6Inbound bool     `json:"ipv6_inbound"` // allow new inbound IPv6 connections to the LAN
+	DMZHost     string   `json:"dmz_host"`     // forward all inbound IPv4 to this LAN host
+}
+
+var rosNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$`)
+
+var privateDsts = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
+
+func (o *MikroTikOpts) normalize(p *store.Peer) error {
+	if o.Mode == "" {
+		o.Mode = MikroTikInbound
+	}
+	if o.Mode != MikroTikFull && o.Mode != MikroTikInbound {
+		return &store.ValidationError{Msg: "mode must be full or inbound"}
+	}
+	if o.Iface == "" {
+		o.Iface = "wg-vps"
+	}
+	if o.LANIface == "" {
+		o.LANIface = "bridge"
+	}
+	if o.ListenPort == 0 {
+		o.ListenPort = 13232
+	}
+	if !rosNameRE.MatchString(o.Iface) || !rosNameRE.MatchString(o.LANIface) {
+		return &store.ValidationError{Msg: "interface names: letters, digits, _ . - only"}
+	}
+	if o.ListenPort < 1 || o.ListenPort > 65535 {
+		return &store.ValidationError{Msg: "listen port out of range"}
+	}
+	if len(o.LANSubnets) == 0 {
+		o.LANSubnets, _ = split46(p.RoutedSubnets)
+	}
+	subs, err := store.NormCIDRList(o.LANSubnets, "LAN subnet")
+	if err != nil {
+		return err
+	}
+	o.LANSubnets = nil
+	for _, s := range subs {
+		if is6(s) {
+			return &store.ValidationError{Msg: "LAN subnets: IPv4 only (IPv6 uses the public prefix)"}
+		}
+		o.LANSubnets = append(o.LANSubnets, s)
+	}
+	if o.Mode == MikroTikFull && len(o.LANSubnets) == 0 {
+		return &store.ValidationError{Msg: "full mode needs the LAN's IPv4 subnet(s)"}
+	}
+	if o.DMZHost != "" {
+		a, err := netip.ParseAddr(o.DMZHost)
+		if err != nil || !a.Is4() {
+			return &store.ValidationError{Msg: "DMZ host must be an IPv4 address"}
+		}
+	}
+	return nil
+}
+
+func q(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"` }
+
+// removeLines deletes every object tagged with tag, in dependency order.
+func removeLines(tag string) []string {
+	menus := []string{
+		"/ip firewall filter", "/ip firewall nat", "/ip firewall mangle", "/ipv6 firewall filter",
+		"/ip firewall address-list", "/ipv6 firewall address-list", "/routing rule",
+		"/ip route", "/ipv6 route", "/ip address", "/ipv6 address", "/routing table",
+		"/interface wireguard peers", "/interface wireguard",
+	}
+	out := make([]string, 0, len(menus))
+	for _, m := range menus {
+		out = append(out, fmt.Sprintf("%s remove [find where comment~%s]", m, q("^"+tag+"(:|$)")))
+	}
+	return out
+}
+
+// MikroTikRemoveScript undoes MikroTikScript.
+func MikroTikRemoveScript(p *store.Peer, o MikroTikOpts) (string, error) {
+	if err := o.normalize(p); err != nil {
+		return "", err
+	}
+	tag := "wgdash " + o.Iface
+	return fmt.Sprintf("# wgdash - remove the %s setup for peer %q\n%s\n:log info \"wgdash: removed %s\"\n",
+		o.Iface, p.Name, strings.Join(removeLines(tag), "\n"), o.Iface), nil
+}
+
+func first64(prefix string) (string, bool) {
+	pf, err := netip.ParsePrefix(prefix)
+	if err != nil || !pf.Addr().Is6() || pf.Bits() > 64 {
+		return "", false
+	}
+	return store.AddrAdd(pf.Addr(), 1).String() + "/64", true
+}
+
+func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (string, error) {
+	if err := o.normalize(p); err != nil {
+		return "", err
+	}
+	n := st.Network(p.NetworkID)
+	tag := "wgdash " + o.Iface
+	c := func(extra string) string {
+		if extra == "" {
+			return "comment=" + q(tag)
+		}
+		return "comment=" + q(tag+": "+extra)
+	}
+	wg := o.Iface
+	var b strings.Builder
+	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+	// firewall rule placed at the top of a chain (works on an empty rule list too)
+	top := func(menu, args string) {
+		w(":if ([:len [%s find]] > 0) do={%s add %s place-before=0} else={%s add %s}", menu, menu, args, menu, args)
+	}
+
+	endpoint := st.Settings.Endpoint
+	if endpoint == "" {
+		endpoint = env.WANAddr4
+	}
+	if endpoint == "" {
+		endpoint = "<VPS_PUBLIC_IP>"
+	}
+	priv := p.PrivateKey
+	if priv == "" {
+		priv = "<YOUR_PRIVATE_KEY>"
+	}
+	mtu := n.MTU
+	if mtu == 0 {
+		mtu = 1420
+	}
+	pub4 := PublicIPv4(p, env)
+	_, pub6 := split46(p.PublicPrefixes)
+	pubOther4, _ := split46(p.PublicPrefixes)
+	vpn := SplitAllowedIPs(st, p)
+	vpn4, vpn6 := split46(vpn)
+	// own public prefixes are not "VPN" destinations
+	vpn4 = slicesWithout(vpn4, p.PublicPrefixes)
+	vpn6 = slicesWithout(vpn6, p.PublicPrefixes)
+
+	modeText := "test - public IP inbound only; the LAN's IPv4 internet keeps using the ISP"
+	if o.Mode == MikroTikFull {
+		modeText = "full - all LAN internet leaves through the VPS"
+	}
+	w("# wgdash - MikroTik RouterOS 7 script for peer %q (network %s / %s)", p.Name, n.Name, n.Iface)
+	w("# Mode: %s", modeText)
+	if pub4 != "" {
+		w("# Public IPv4 %s is forwarded to this router (tunnel address %s).", pub4, p.Address)
+	}
+	for _, pp := range p.PublicPrefixes {
+		w("# Public prefix %s is routed to this router without NAT.", pp)
+	}
+	w("# Adds a new interface %q; existing interfaces, routes and rules are left untouched.", wg)
+	w("# Everything is tagged comment=%q. Safe to re-run. Requires RouterOS 7.1+.", tag)
+	w("")
+	w("# --- remove a previous run")
+	for _, l := range removeLines(tag) {
+		w("%s", l)
+	}
+	w("")
+	w("# --- WireGuard interface and the VPS peer")
+	w("/interface wireguard add name=%s listen-port=%d mtu=%d private-key=%s %s", wg, o.ListenPort, mtu, q(priv), c(""))
+	ka := ""
+	if p.Keepalive > 0 {
+		ka = fmt.Sprintf(" persistent-keepalive=%ds", p.Keepalive)
+	}
+	w("/interface wireguard peers add interface=%s public-key=%s preshared-key=%s endpoint-address=%s endpoint-port=%d allowed-address=0.0.0.0/0,::/0%s %s",
+		wg, q(n.PublicKey), q(p.PSK), q(endpoint), n.Port, ka, c("VPS"))
+	w("")
+	w("# --- addresses")
+	w("/ip address add address=%s/%d interface=%s %s", p.Address, prefixLen(n.CIDR), wg, c(""))
+	if p.Address6 != "" && n.CIDR6 != "" {
+		w("/ipv6 address add address=%s/%d interface=%s advertise=no %s", p.Address6, prefixLen(n.CIDR6), wg, c(""))
+	}
+	for _, pp := range pub6 {
+		if a, ok := first64(pp); ok {
+			w("/ipv6 address add address=%s interface=%s advertise=yes %s", a, o.LANIface, c("public prefix "+pp+" on LAN"))
+		}
+	}
+	w("")
+	w("# --- VPN destinations reachable through this tunnel")
+	for _, v := range vpn4 {
+		w("/ip firewall address-list add list=%s address=%s %s", q("wgdash-"+wg), v, c(""))
+	}
+	for _, v := range vpn6 {
+		w("/ipv6 firewall address-list add list=%s address=%s %s", q("wgdash-"+wg), v, c(""))
+	}
+	for _, v := range vpn4 {
+		if v != n.CIDR {
+			w("/ip route add dst-address=%s gateway=%s %s", v, wg, c(""))
+		}
+	}
+	for _, v := range vpn6 {
+		if v != n.CIDR6 {
+			w("/ipv6 route add dst-address=%s gateway=%s %s", v, wg, c(""))
+		}
+	}
+	w("")
+	w("# --- routing table for traffic that must leave through the VPS")
+	w("/routing table add name=%s fib %s", wg, c(""))
+	w("/ip route add dst-address=0.0.0.0/0 gateway=%s routing-table=%s %s", wg, wg, c(""))
+	if len(pub6) > 0 || n.CIDR6 != "" {
+		w("/ipv6 route add dst-address=::/0 gateway=%s routing-table=%s %s", wg, wg, c(""))
+	}
+	w("# private destinations keep using the main table (existing private connections)")
+	for _, d := range privateDsts {
+		w("/routing rule add dst-address=%s action=lookup table=main %s", d, c("private"))
+	}
+	w("# the tunnel address and the public prefixes always use the VPS")
+	w("/routing rule add src-address=%s/32 action=lookup table=%s %s", p.Address, wg, c(""))
+	for _, pp := range append(append([]string{}, pub6...), pubOther4...) {
+		w("/routing rule add src-address=%s action=lookup table=%s %s", pp, wg, c("public prefix"))
+	}
+	if o.Mode == MikroTikFull {
+		w("# full mode: the LAN's internet leaves through the VPS")
+		for _, s := range o.LANSubnets {
+			w("/routing rule add src-address=%s action=lookup table=%s %s", s, wg, c("LAN"))
+		}
+	}
+	w("")
+	w("# --- replies to connections that came in through the VPS go back through it")
+	w("/ip firewall mangle add chain=prerouting in-interface=%s connection-state=new action=mark-connection new-connection-mark=%s passthrough=yes %s",
+		wg, q(wg+"-in"), c(""))
+	w("/ip firewall mangle add chain=prerouting in-interface=!%s connection-mark=%s action=mark-routing new-routing-mark=%s passthrough=no %s",
+		wg, q(wg+"-in"), wg, c(""))
+	// one line: pasted scripts lose :local variables between lines
+	w(":if ([:len [/ip firewall filter find where action=fasttrack-connection]] > 0) do={/ip firewall filter add chain=forward connection-mark=%s action=accept place-before=[:pick [/ip firewall filter find where action=fasttrack-connection] 0] %s}",
+		q(wg+"-in"), c("keep VPS connections off fasttrack"))
+	w("")
+	w("# --- NAT: LAN internet traffic leaves as the tunnel address (the VPS maps it to the public IP)")
+	w("/ip firewall nat add chain=srcnat out-interface=%s dst-address-list=!%s action=masquerade %s", wg, q("wgdash-"+wg), c(""))
+	if o.DMZHost != "" {
+		w("/ip firewall nat add chain=dstnat in-interface=%s dst-address=%s src-address-list=!%s action=dst-nat to-addresses=%s %s",
+			wg, p.Address, q("wgdash-"+wg), o.DMZHost, c("DMZ - all inbound IPv4 to "+o.DMZHost))
+	}
+	w("")
+	w("# --- firewall: nothing new from the internet except port forwards, the DMZ host and VPN peers")
+	w("# (rules are inserted at the top; later lines end up above earlier ones)")
+	top("/ip firewall filter", fmt.Sprintf("chain=input in-interface=%s connection-state=new src-address-list=!%s action=drop %s", wg, q("wgdash-"+wg), c("protect the router")))
+	top("/ip firewall filter", fmt.Sprintf("chain=forward in-interface=%s connection-state=new action=drop %s", wg, c("")))
+	top("/ip firewall filter", fmt.Sprintf("chain=forward in-interface=%s connection-state=new src-address-list=%s action=accept %s", wg, q("wgdash-"+wg), c("VPN peers")))
+	top("/ip firewall filter", fmt.Sprintf("chain=forward in-interface=%s connection-nat-state=dstnat action=accept %s", wg, c("port forwards")))
+	top("/ipv6 firewall filter", fmt.Sprintf("chain=input in-interface=%s connection-state=new src-address-list=!%s action=drop %s", wg, q("wgdash-"+wg), c("protect the router")))
+	top("/ipv6 firewall filter", fmt.Sprintf("chain=forward in-interface=%s connection-state=new action=drop %s", wg, c("")))
+	top("/ipv6 firewall filter", fmt.Sprintf("chain=forward in-interface=%s connection-state=new src-address-list=%s action=accept %s", wg, q("wgdash-"+wg), c("VPN peers")))
+	if o.IPv6Inbound {
+		top("/ipv6 firewall filter", fmt.Sprintf("chain=forward in-interface=%s out-interface=%s connection-state=new action=accept %s", wg, o.LANIface, c("transparent IPv6 inbound")))
+	}
+	w("")
+	w(":log info \"wgdash: %s configured (%s mode)\"", wg, o.Mode)
+	return b.String(), nil
+}
+
+func slicesWithout(l, remove []string) []string {
+	out := []string{}
+	for _, s := range l {
+		keep := true
+		for _, r := range remove {
+			if s == r {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, s)
+		}
+	}
+	return out
+}

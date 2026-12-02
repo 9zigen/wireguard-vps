@@ -1,0 +1,168 @@
+import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { toast } from "sonner"
+
+export type Egress = "nat" | "peer" | "none"
+export type Routing = "full" | "split" | "custom"
+
+export interface Network {
+  id: string
+  name: string
+  iface: string
+  port: number
+  cidr: string
+  cidr6: string
+  mtu: number
+  dns: string
+  egress: Egress
+  exit_peer_id: string
+  isolate: boolean
+  public_key: string
+  server_ip: string
+  server_ip6: string
+}
+
+export interface Peer {
+  id: string
+  network_id: string
+  name: string
+  routing: Routing
+  client_allowed_ips: string[]
+  routed_subnets: string[]
+  keepalive: number
+  enabled: boolean
+  site_nat: boolean
+  notes: string
+  dns: string
+  public_key: string
+  address: string
+  address6: string
+  created: number
+  has_private_key: boolean
+  is_exit: boolean
+  client_allowed_ips_effective: string[]
+  server_allowed_ips: string[]
+  no_internet: boolean
+  public_ipv4: string // "" | "auto" | address
+  public_prefixes: string[]
+  effective_routing: Routing
+  internet: "vps" | "exit" | "local" | "blocked" | "exit-node"
+  reaches: string[]
+  public_ipv4_resolved: string
+}
+
+export interface AppState {
+  settings: {
+    endpoint: string
+    wan_iface: string
+    default_dns: string
+    keep_ports: string[]
+    wan_detected: string
+    wan_addrs: string[]
+    wan_addr4: string
+    keep_tcp: string[]
+    keep_udp: string[]
+  }
+  networks: Network[]
+  peers: Peer[]
+  links: [string, string][]
+  last_apply: { errors: string[]; at: number }
+  warnings: string[]
+  dry_run: boolean
+}
+
+export interface PeerStatus {
+  iface: string
+  endpoint: string
+  handshake: number
+  rx: number
+  tx: number
+}
+
+export interface Status {
+  now: number
+  peers: Record<string, PeerStatus>
+}
+
+export interface Plan {
+  wan: string
+  wan_addr4: string
+  keep_tcp: string[]
+  keep_udp: string[]
+  interfaces: { iface: string; conf: string; commands: string[] }[]
+  routes: string[]
+  nft: string
+}
+
+export interface MutationResult {
+  ok: boolean
+  apply_errors: string[]
+  id?: string
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-WGDash": "1" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const ct = res.headers.get("content-type") ?? ""
+  const data = ct.includes("json") ? await res.json() : await res.text()
+  if (!res.ok) {
+    const msg = typeof data === "object" && data?.detail ? data.detail : String(data || res.statusText)
+    throw new ApiError(res.status, msg)
+  }
+  return data as T
+}
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (n, err) => !(err instanceof ApiError && err.status === 401) && n < 2,
+      refetchOnWindowFocus: true,
+    },
+  },
+})
+
+export const useAppState = () => useQuery({ queryKey: ["state"], queryFn: () => api<AppState>("GET", "/api/state") })
+
+export const useStatus = (enabled: boolean) =>
+  useQuery({
+    queryKey: ["status"],
+    queryFn: () => api<Status>("GET", "/api/status"),
+    refetchInterval: 5000,
+    enabled,
+  })
+
+export const usePlan = () => useQuery({ queryKey: ["plan"], queryFn: () => api<Plan>("GET", "/api/plan") })
+
+/** A mutation that refreshes state afterwards and toasts the result. */
+export function useApiMutation<V = void>(
+  fn: (vars: V) => Promise<MutationResult | { ok: boolean }>,
+  opts: { success?: string; onSuccess?: (r: MutationResult) => void } = {},
+) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (r) => {
+      const res = r as MutationResult
+      if (res.apply_errors?.length)
+        toast.warning("Saved, but applying to the host failed", { description: res.apply_errors[0] })
+      else if (opts.success) toast.success(opts.success)
+      opts.onSuccess?.(res)
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["state"] })
+      qc.invalidateQueries({ queryKey: ["plan"] })
+    },
+  })
+}
