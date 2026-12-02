@@ -50,7 +50,8 @@
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
+  /* hover and selection fill: dark enough to see on the near-white page */
+  --accent: oklch(0.945 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
@@ -118,7 +119,67 @@
       background-clip: content-box;
     }
   }
+  html {
+    /* the page never jumps sideways when a scrollbar appears, e.g. between a short and a long tab */
+    scrollbar-gutter: stable;
+    scroll-behavior: smooth;
+  }
   body {
     @apply bg-background text-foreground antialiased;
+  }
+  /* The gutter above already keeps the layout still while a dialog locks scrolling; without this
+     the scroll lock would add the scrollbar's width a second time. */
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+    --removed-body-scroll-bar-size: 0px;
+  }
+  /* everything that can be clicked says so */
+  button:not(:disabled),
+  a[href],
+  summary,
+  select,
+  label[for],
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  [role="radio"],
+  [role="switch"]:not(:disabled),
+  [role="checkbox"]:not(:disabled),
+  [role="menuitem"],
+  [role="option"] {
+    cursor: pointer;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--foreground) 16%, transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Text links: a quiet underline that firms up on hover. */
+@utility link {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
+  border-radius: 2px;
+  transition:
+    text-decoration-color 150ms ease-out,
+    color 150ms ease-out;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 }

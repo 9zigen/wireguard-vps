@@ -649,16 +649,20 @@ export function SecurityPage({ state }: { state: AppState }) {
   if (!security.data) return <p className="text-sm text-muted-foreground">Loading security settings…</p>
   const sec = security.data
   return (
-    <div className="grid max-w-3xl gap-6">
-      <PasswordCard />
-      <TwoFactorCard sec={sec} />
-      <PasskeysCard sec={sec} />
+    <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="grid gap-6">
+        <PasswordCard />
+        <TwoFactorCard sec={sec} />
+        <PasskeysCard sec={sec} />
+      </div>
       <AccessCard
         key={`${state.settings.dashboard_access}|${state.settings.access_allow.join()}`}
         state={state}
         sec={sec}
       />
-      <ActivityCard sec={sec} />
+      <div className="lg:col-span-2">
+        <ActivityCard sec={sec} />
+      </div>
     </div>
   )
 }

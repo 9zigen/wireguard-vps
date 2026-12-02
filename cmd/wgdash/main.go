@@ -7,6 +7,8 @@
 //	wgdash down           remove all wgdash interfaces, routes, rules and the nft table
 //	wgdash peer-conf NAME print a peer's client config
 //	wgdash update [-check] install the latest release and restart the service
+//	wgdash backup         print a backup of the configuration
+//	wgdash restore FILE   restore a backup (the login is not changed)
 //	wgdash reset-login    remove 2FA, passkeys and the access allowlist (keeps the password)
 //	wgdash tls-fingerprint print the self-signed certificate's fingerprint
 package main
@@ -29,6 +31,7 @@ import (
 
 	"golang.org/x/term"
 
+	wgdash "github.com/9zigen/wireguard-vps"
 	"github.com/9zigen/wireguard-vps/internal/api"
 	"github.com/9zigen/wireguard-vps/internal/render"
 	"github.com/9zigen/wireguard-vps/internal/store"
@@ -59,6 +62,8 @@ usage:
   wgdash down                 remove everything wgdash created on the host
   wgdash peer-conf NAME       print a peer's client config
   wgdash update [-check]      install the latest release and restart the service
+  wgdash backup               print a backup of the configuration (set WGDASH_BACKUP_PASSPHRASE to encrypt)
+  wgdash restore FILE         restore a backup (networks, peers, links, server settings; not the login)
   wgdash reset-login          locked out? removes 2FA, passkeys and the allowlist (keeps the password)
   wgdash tls-fingerprint      SHA-256 fingerprint of the self-signed certificate
   wgdash version
@@ -167,6 +172,33 @@ func main() {
 		}
 		log.Fatal("peer not found")
 
+	case "backup":
+		// to stdout, unencrypted: redirect it somewhere only root can read
+		data, err := store.EncodeBackup(open().Export(), version, os.Getenv("WGDASH_BACKUP_PASSPHRASE"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(string(data))
+
+	case "restore":
+		if len(args) != 1 {
+			usage()
+			os.Exit(2)
+		}
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			log.Fatal(err)
+		}
+		st, err := store.DecodeBackup(data, os.Getenv("WGDASH_BACKUP_PASSPHRASE"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := open().Restore(st); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("restored %d network(s) and %d peer(s); the login was not changed\n", len(st.Networks), len(st.Peers))
+		fmt.Println("apply it to the host with: systemctl reload wgdash   (or: wgdash apply)")
+
 	case "reset-login":
 		if err := open().ResetLogin(); err != nil {
 			log.Fatal(err)
@@ -217,12 +249,16 @@ func selfUpdate(checkOnly, force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	client := &http.Client{Timeout: 5 * time.Minute}
-	tag, url, err := update.Latest(ctx, client, update.DefaultAPI)
+	rel, err := update.Latest(ctx, client, update.DefaultAPI)
 	if err != nil {
 		log.Fatalf("cannot check for updates: %v", err)
 	}
+	tag, url := rel.Tag, rel.URL
 	newer := update.Newer(version, tag)
 	fmt.Printf("installed: %s\nlatest:    %s  (%s)\n", version, tag, url)
+	if newer && rel.Notes != "" {
+		fmt.Printf("\nWhat's new in %s:\n%s\n\n", tag, rel.Notes)
+	}
 	if checkOnly {
 		if newer {
 			fmt.Println("an update is available – run `wgdash update` as root")
@@ -264,7 +300,7 @@ func selfUpdate(checkOnly, force bool) {
 func serve(st *store.Store, sys *system.System, bind, statePath string) {
 	stateDir := filepath.Dir(statePath)
 	srv := api.New(st, sys, web.Dist(), os.Getenv("WGDASH_SECURE_COOKIE") == "1")
-	srv.Version = version
+	srv.Version, srv.Changelog = version, wgdash.Changelog
 	srv.TLSMode = os.Getenv("WGDASH_TLS")
 	srv.SignInLogPath = filepath.Join(stateDir, "signins.json")
 	srv.LoadSignIns()
@@ -275,6 +311,7 @@ func serve(st *store.Store, sys *system.System, bind, statePath string) {
 	srv.TrustedProxies = proxies
 	if os.Getenv("WGDASH_UPDATE_CHECK") != "0" {
 		srv.Updates = update.NewChecker(version)
+		srv.Updates.Changelog = wgdash.Changelog
 		go srv.Updates.Run(context.Background())
 	}
 	if st.Snapshot().Settings.AdminHash == "" {

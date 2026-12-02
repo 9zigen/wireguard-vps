@@ -49,12 +49,13 @@ func TestChecker(t *testing.T) {
 			http.Error(w, "nope", 500)
 			return
 		}
-		fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://github.com/%s/releases/tag/%s"}`, tag, Repo, tag)
+		fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://github.com/%s/releases/tag/%s","body":"- one\r\n- two"}`, tag, Repo, tag)
 	}))
 	defer srv.Close()
 
 	c := NewChecker("v0.1.0")
 	c.API = srv.URL
+	c.Changelog = "# Changelog\n\n## v0.2.0\n\n- newer\n\n## v0.1.0 (2026-01-01)\n\n- first\n- release\n\n## v0.0.9\n\n- older\n"
 	if i := c.Info(); !i.Enabled || i.Current != "v0.1.0" || i.Available || i.CheckedAt != 0 {
 		t.Fatalf("before the first check: %+v", i)
 	}
@@ -62,14 +63,20 @@ func TestChecker(t *testing.T) {
 	if !i.Available || i.Latest != tag || i.Error != "" || i.CheckedAt == 0 {
 		t.Fatalf("after check: %+v", i)
 	}
+	if i.Notes != "- one\n- two" || i.CurrentNotes != "- first\n- release" {
+		t.Fatalf("notes: %q / %q", i.Notes, i.CurrentNotes)
+	}
 	fail = true
 	if i := c.Check(context.Background()); i.Error == "" || !i.Available || i.Latest != tag {
 		t.Fatalf("a failed check must keep the last known release: %+v", i)
 	}
 	fail = false
 	c.Current = tag
-	if i := c.Check(context.Background()); i.Available {
-		t.Fatalf("up to date but reported available: %+v", i)
+	if i := c.Check(context.Background()); i.Available || i.Notes != "" || i.CurrentNotes != "- newer" {
+		t.Fatalf("up to date but reported available, or wrong notes: %+v", i)
+	}
+	if Notes(c.Changelog, "dev") != "" || Notes(c.Changelog, "v9.9.9") != "" {
+		t.Fatal("notes returned for a version without a section")
 	}
 }
 

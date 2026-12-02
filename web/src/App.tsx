@@ -24,7 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTheme } from "@/hooks/use-theme"
 import { api, ApiError, useApiMutation, useAppState, useStatus } from "@/lib/api"
 import { PeerDialogProvider } from "@/components/peer-dialog"
-import { UpdateBanner } from "@/components/update-notice"
+import { ReleaseNotesProvider, UpdateBanner, UpdatePill } from "@/components/update-notice"
 import { LoginPage } from "@/pages/login"
 import { NetworksPage } from "@/pages/networks"
 import { PeersPage } from "@/pages/peers"
@@ -51,7 +51,36 @@ function useHashTab() {
     window.addEventListener("hashchange", on)
     return () => window.removeEventListener("hashchange", on)
   }, [])
-  return [tab, (t: string) => (location.hash = t)] as const
+  // each tab keeps its own scroll position instead of inheriting the previous tab's
+  const scroll = React.useRef<Record<string, number>>({})
+  const current = React.useRef(tab)
+  React.useLayoutEffect(() => {
+    if (current.current === tab) return
+    current.current = tab
+    const top = scroll.current[tab] ?? 0
+    window.scrollTo({ top, behavior: "instant" })
+    if (window.scrollY >= top - 1) return
+    // The tab may still be loading and too short to reach its old position: keep restoring it
+    // while it grows, for a moment, unless the user scrolls first.
+    const ro = new ResizeObserver(() => {
+      window.scrollTo({ top, behavior: "instant" })
+      if (window.scrollY >= top - 1) stop()
+    })
+    const stop = () => {
+      ro.disconnect()
+      clearTimeout(timer)
+      for (const e of ["wheel", "touchstart", "keydown"]) window.removeEventListener(e, stop)
+    }
+    const timer = setTimeout(stop, 1500)
+    for (const e of ["wheel", "touchstart", "keydown"]) window.addEventListener(e, stop, { passive: true })
+    ro.observe(document.body)
+    return stop
+  }, [tab])
+  const go = (t: string) => {
+    scroll.current[current.current] = window.scrollY
+    location.hash = t
+  }
+  return [tab, go] as const
 }
 
 function ThemeMenu() {
@@ -103,145 +132,148 @@ export default function App() {
   const live = !status.isError
 
   return (
-    <PeerDialogProvider state={s}>
-      <div className="min-h-svh">
-        <Tabs value={tab} onValueChange={setTab} className="gap-0">
-          <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
-            <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-4 px-4">
-              <div className="flex items-center gap-2 font-semibold">
-                <div className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                  <ShieldCheckIcon className="size-4" />
+    <ReleaseNotesProvider update={s.update}>
+      <PeerDialogProvider state={s}>
+        <div className="min-h-svh">
+          <Tabs value={tab} onValueChange={setTab} className="gap-0">
+            <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
+              <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-4 px-4">
+                <div className="flex items-center gap-2 font-semibold">
+                  <div className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                    <ShieldCheckIcon className="size-4" />
+                  </div>
+                  wgdash
                 </div>
-                wgdash
-              </div>
-              <TabsList className="hidden lg:inline-flex">
-                {TABS.map((t) => (
-                  <TabsTrigger key={t.id} value={t.id} className="px-3">
-                    <t.icon /> {t.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              <div className="ml-auto flex items-center gap-1">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="mr-2 hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
-                      <span className={`size-2 rounded-full ${live ? "bg-success" : "bg-destructive"}`} />
-                      {live ? "Live" : "Offline"}
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>Peer status refreshes every 5 seconds</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Re-apply configuration"
-                      onClick={() => reapply.mutate(undefined, { onError: (e) => toast.error(e.message) })}
-                    >
-                      <RefreshCwIcon className={reapply.isPending ? "animate-spin" : ""} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Re-apply configuration to the host</TooltipContent>
-                </Tooltip>
-                <ThemeMenu />
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Sign out"
-                      onClick={async () => {
-                        await api("POST", "/api/logout")
-                        qc.clear()
-                        qc.invalidateQueries()
-                      }}
-                    >
-                      <LogOutIcon />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Sign out</TooltipContent>
-                </Tooltip>
-              </div>
-            </div>
-            <div className="mx-auto w-full max-w-7xl px-4 pb-2 lg:hidden">
-              <TabsList className="w-full">
-                {TABS.map((t) => (
-                  <TabsTrigger key={t.id} value={t.id}>
-                    <t.icon /> <span className="sr-only sm:not-sr-only">{t.label}</span>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-          </header>
-
-          <main className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)] gap-4 px-4 py-6">
-            {s.dry_run && (
-              <Alert variant="warning">
-                <TriangleAlertIcon />
-                <AlertTitle>Dry-run mode</AlertTitle>
-                <AlertDescription>Nothing is applied to the host (WGDASH_DRY_RUN=1).</AlertDescription>
-              </Alert>
-            )}
-            <UpdateBanner update={s.update} />
-            {!s.settings.endpoint && (
-              <Alert variant="warning">
-                <TriangleAlertIcon />
-                <AlertTitle>No public endpoint set</AlertTitle>
-                <AlertDescription>
-                  <p>
-                    Client configs point at a placeholder.{" "}
-                    <button className="underline underline-offset-2" onClick={() => setTab("settings")}>
-                      Set it in Settings
-                    </button>
-                    .
-                  </p>
-                </AlertDescription>
-              </Alert>
-            )}
-            {s.warnings.length > 0 && (
-              <Alert variant="warning">
-                <TriangleAlertIcon />
-                <AlertTitle>Check your setup</AlertTitle>
-                <AlertDescription>
-                  {s.warnings.map((w, i) => (
-                    <p key={i}>{w}</p>
+                <TabsList className="hidden lg:inline-flex">
+                  {TABS.map((t) => (
+                    <TabsTrigger key={t.id} value={t.id} className="px-3">
+                      <t.icon /> {t.label}
+                    </TabsTrigger>
                   ))}
-                </AlertDescription>
-              </Alert>
-            )}
-            {s.last_apply.errors.length > 0 && (
-              <Alert variant="destructive">
-                <TriangleAlertIcon />
-                <AlertTitle>The last apply had errors</AlertTitle>
-                <AlertDescription>
-                  {s.last_apply.errors.map((e, i) => (
-                    <p key={i} className="font-mono text-xs">
-                      {e}
+                </TabsList>
+                <div className="ml-auto flex items-center gap-1">
+                  <UpdatePill update={s.update} />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="mr-2 hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
+                        <span className={`size-2 rounded-full ${live ? "bg-success" : "bg-destructive"}`} />
+                        {live ? "Live" : "Offline"}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>Peer status refreshes every 5 seconds</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Re-apply configuration"
+                        onClick={() => reapply.mutate(undefined, { onError: (e) => toast.error(e.message) })}
+                      >
+                        <RefreshCwIcon className={reapply.isPending ? "animate-spin" : ""} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Re-apply configuration to the host</TooltipContent>
+                  </Tooltip>
+                  <ThemeMenu />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Sign out"
+                        onClick={async () => {
+                          await api("POST", "/api/logout")
+                          qc.clear()
+                          qc.invalidateQueries()
+                        }}
+                      >
+                        <LogOutIcon />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Sign out</TooltipContent>
+                  </Tooltip>
+                </div>
+              </div>
+              <div className="mx-auto w-full max-w-7xl px-4 pb-2 lg:hidden">
+                <TabsList className="w-full">
+                  {TABS.map((t) => (
+                    <TabsTrigger key={t.id} value={t.id}>
+                      <t.icon /> <span className="sr-only sm:not-sr-only">{t.label}</span>
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </div>
+            </header>
+
+            <main className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)] gap-4 px-4 py-6">
+              {s.dry_run && (
+                <Alert variant="warning">
+                  <TriangleAlertIcon />
+                  <AlertTitle>Dry-run mode</AlertTitle>
+                  <AlertDescription>Nothing is applied to the host (WGDASH_DRY_RUN=1).</AlertDescription>
+                </Alert>
+              )}
+              <UpdateBanner update={s.update} />
+              {!s.settings.endpoint && (
+                <Alert variant="warning">
+                  <TriangleAlertIcon />
+                  <AlertTitle>No public endpoint set</AlertTitle>
+                  <AlertDescription>
+                    <p>
+                      Client configs point at a placeholder.{" "}
+                      <button className="link" onClick={() => setTab("settings")}>
+                        Set it in Settings
+                      </button>
+                      .
                     </p>
-                  ))}
-                </AlertDescription>
-              </Alert>
-            )}
+                  </AlertDescription>
+                </Alert>
+              )}
+              {s.warnings.length > 0 && (
+                <Alert variant="warning">
+                  <TriangleAlertIcon />
+                  <AlertTitle>Check your setup</AlertTitle>
+                  <AlertDescription>
+                    {s.warnings.map((w, i) => (
+                      <p key={i}>{w}</p>
+                    ))}
+                  </AlertDescription>
+                </Alert>
+              )}
+              {s.last_apply.errors.length > 0 && (
+                <Alert variant="destructive">
+                  <TriangleAlertIcon />
+                  <AlertTitle>The last apply had errors</AlertTitle>
+                  <AlertDescription>
+                    {s.last_apply.errors.map((e, i) => (
+                      <p key={i} className="font-mono text-xs">
+                        {e}
+                      </p>
+                    ))}
+                  </AlertDescription>
+                </Alert>
+              )}
 
-            <TabsContent value="peers">
-              <PeersPage state={s} status={status.data} />
-            </TabsContent>
-            <TabsContent value="networks">
-              <NetworksPage state={s} />
-            </TabsContent>
-            <TabsContent value="routing">
-              <RoutingPage state={s} />
-            </TabsContent>
-            <TabsContent value="security">
-              <SecurityPage state={s} />
-            </TabsContent>
-            <TabsContent value="settings">
-              <SettingsPage key={JSON.stringify(s.settings)} state={s} />
-            </TabsContent>
-          </main>
-        </Tabs>
-      </div>
-    </PeerDialogProvider>
+              <TabsContent value="peers">
+                <PeersPage state={s} status={status.data} />
+              </TabsContent>
+              <TabsContent value="networks">
+                <NetworksPage state={s} />
+              </TabsContent>
+              <TabsContent value="routing">
+                <RoutingPage state={s} />
+              </TabsContent>
+              <TabsContent value="security">
+                <SecurityPage state={s} />
+              </TabsContent>
+              <TabsContent value="settings">
+                <SettingsPage key={JSON.stringify(s.settings)} state={s} />
+              </TabsContent>
+            </main>
+          </Tabs>
+        </div>
+      </PeerDialogProvider>
+    </ReleaseNotesProvider>
   )
 }

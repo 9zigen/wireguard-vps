@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +113,94 @@ func TestIPv6SubnetMustFitHostRange(t *testing.T) {
 	in.CIDR6 = "fd00::/120"
 	if err := s.UpdateNetwork(n.ID, in); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBackupRestore(t *testing.T) {
+	src := open(t, filepath.Join(t.TempDir(), "state.json"))
+	if err := src.SetPassword("source password"); err != nil {
+		t.Fatal(err)
+	}
+	n := src.Snapshot().Networks[0]
+	pid, err := src.AddPeer(PeerInput{Name: ptr("phone"), NetworkID: &n.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.UpdateSettings(SettingsInput{Endpoint: ptr("vpn.example.com"), AccessAllow: &[]string{"10.8.0.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.UpdateAuth(func(a *AuthSettings) error { a.TOTPSecret = "JBSWY3DPEHPK3PXP"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := src.Snapshot().Peer(pid)
+
+	for _, pass := range []string{"", "correct horse battery"} {
+		data, err := EncodeBackup(src.Export(), "v9.9.9", pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// nothing about signing in ever leaves in a backup
+		for _, secret := range []string{"admin_hash", "JBSWY3DPEHPK3PXP", "totp_secret", `"secret"`} {
+			if strings.Contains(string(data), secret) {
+				t.Fatalf("backup (passphrase %q) contains %s", pass, secret)
+			}
+		}
+		if (pass != "") != BackupEncrypted(data) {
+			t.Fatalf("BackupEncrypted wrong for passphrase %q", pass)
+		}
+		if pass != "" {
+			if strings.Contains(string(data), want.PrivateKey) || strings.Contains(string(data), "phone") {
+				t.Fatal("encrypted backup contains readable keys or names")
+			}
+			if _, err := DecodeBackup(data, ""); err == nil {
+				t.Fatal("encrypted backup opened without a passphrase")
+			}
+			if _, err := DecodeBackup(data, "wrong"); err == nil {
+				t.Fatal("encrypted backup opened with the wrong passphrase")
+			}
+		}
+		st, err := DecodeBackup(data, pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// restore onto a different server: the configuration comes over, its login stays its own
+		dst := open(t, filepath.Join(t.TempDir(), "state.json"))
+		if err := dst.SetPassword("target password"); err != nil {
+			t.Fatal(err)
+		}
+		before := dst.Snapshot().Settings
+		if err := dst.Restore(st); err != nil {
+			t.Fatal(err)
+		}
+		after := dst.Snapshot()
+		got := after.Peer(pid)
+		if got == nil || got.PrivateKey != want.PrivateKey || got.PSK != want.PSK || got.Address != want.Address {
+			t.Fatalf("peer not restored: %+v", got)
+		}
+		if after.Networks[0].PrivateKey != n.PrivateKey || after.Settings.Endpoint != "vpn.example.com" {
+			t.Fatal("network key or endpoint not restored")
+		}
+		if after.Settings.AdminHash != before.AdminHash || after.Settings.Secret != before.Secret ||
+			!VerifyPassword("target password", after.Settings.AdminHash) {
+			t.Fatal("restore changed the target's login")
+		}
+		if after.Settings.Auth.TOTPSecret != "" || len(after.Settings.AccessAllow) != 0 {
+			t.Fatal("restore brought sign-in settings along")
+		}
+	}
+
+	// rubbish and inconsistent backups are refused, and the state stays as it was
+	dst := open(t, filepath.Join(t.TempDir(), "state.json"))
+	if _, err := DecodeBackup([]byte(`{"hello":1}`), ""); err == nil {
+		t.Fatal("a random JSON file was accepted as a backup")
+	}
+	bad := src.Export()
+	bad.Peers[0].NetworkID = "net-missing"
+	if err := dst.Restore(bad); err == nil {
+		t.Fatal("inconsistent backup restored")
+	}
+	if len(dst.Snapshot().Peers) != 0 {
+		t.Fatal("failed restore changed the state")
 	}
 }

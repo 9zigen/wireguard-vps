@@ -37,6 +37,7 @@ type Server struct {
 	Static       fs.FS // built frontend (may be nil)
 	SecureCookie bool
 	Version      string
+	Changelog    string          // compiled-in changelog, for release notes when update checks are off
 	Updates      *update.Checker // nil when update checks are disabled
 
 	mu        sync.Mutex
@@ -230,7 +231,7 @@ type StateView struct {
 
 func (s *Server) updateInfo() update.Info {
 	if s.Updates == nil {
-		return update.Info{Current: s.Version}
+		return update.Info{Current: s.Version, CurrentNotes: update.Notes(s.Changelog, s.Version)}
 	}
 	return s.Updates.Info()
 }
@@ -515,6 +516,50 @@ func (s *Server) Handler() http.Handler {
 	}))
 
 	s.securityRoutes(mux)
+
+	// backup and restore: both need the password again, the file holds every private key
+	mux.HandleFunc("POST /api/backup", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Password   string `json:"password"`
+			Passphrase string `json:"passphrase"`
+		}
+		if !decode(w, r, &in) || !s.reauth(w, r, in.Password) {
+			return
+		}
+		data, err := store.EncodeBackup(s.Store.Export(), s.Version, in.Passphrase)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	}))
+	mux.HandleFunc("POST /api/restore", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Password   string          `json:"password"`
+			Passphrase string          `json:"passphrase"`
+			Backup     json.RawMessage `json:"backup"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]string{"detail": "The file could not be read: " + err.Error()})
+			return
+		}
+		if !s.reauth(w, r, in.Password) {
+			return
+		}
+		st, err := store.DecodeBackup(in.Backup, in.Passphrase)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := s.Store.Restore(st); err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.result(w, nil)
+	}))
 
 	mux.HandleFunc("POST /api/update/check", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		if s.Updates == nil {

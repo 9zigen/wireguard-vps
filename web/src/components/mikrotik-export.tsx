@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { Field, SwitchRow } from "@/components/field"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { CodeBlock } from "@/components/ui/code-block"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -79,12 +80,24 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
           variant="outline"
           value={o.mode}
           onValueChange={(v) => v && set("mode", v as Mode)}
-          className="w-full"
+          className="grid w-full grid-cols-2 gap-1.5 max-sm:shadow-none sm:flex sm:gap-0"
         >
-          <ToggleGroupItem value="inbound">Test · inbound only</ToggleGroupItem>
-          <ToggleGroupItem value="full">Full · LAN internet</ToggleGroupItem>
-          <ToggleGroupItem value="wan">Regular WAN</ToggleGroupItem>
-          <ToggleGroupItem value="site">Site · LANs only</ToggleGroupItem>
+          {(
+            [
+              ["inbound", "Test · inbound only"],
+              ["full", "Full · LAN internet"],
+              ["wan", "Regular WAN"],
+              ["site", "Site · LANs only"],
+            ] as const
+          ).map(([v, label]) => (
+            <ToggleGroupItem
+              key={v}
+              value={v}
+              className="max-sm:rounded-md max-sm:shadow-xs max-sm:data-[variant=outline]:border-l"
+            >
+              {label}
+            </ToggleGroupItem>
+          ))}
         </ToggleGroup>
       </Field>
 
@@ -210,9 +223,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
                 </Button>
               </div>
             </div>
-            <pre className="max-h-72 overflow-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed">
-              {out.script}
-            </pre>
+            <CodeBlock text={out.script} className="max-h-72 text-[11px]" />
           </div>
 
           <ol className="grid gap-1.5 text-xs leading-relaxed text-muted-foreground">
@@ -256,9 +267,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
               <span className="font-normal text-muted-foreground">removes only what this script added</span>
             </summary>
             <div className="grid gap-2 border-t p-3">
-              <pre className="max-h-48 overflow-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed">
-                {out.removal}
-              </pre>
+              <CodeBlock text={out.removal} className="max-h-48 text-[11px]" />
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => copy(out.removal)}>
                   <CopyIcon /> Copy

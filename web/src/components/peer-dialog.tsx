@@ -19,6 +19,7 @@ import { MikroTikExport } from "@/components/mikrotik-export"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { CodeBlock } from "@/components/ui/code-block"
 import {
   Dialog,
   DialogContent,
@@ -655,9 +656,7 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
   if (!peer) return null
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent
-        className={cn("max-h-[94vh] overflow-y-auto", tab === "mikrotik" ? "sm:max-w-3xl" : "sm:max-w-lg")}
-      >
+      <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{peer.name}</DialogTitle>
           <DialogDescription>
@@ -697,14 +696,16 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
             <TabsTrigger value="mikrotik">MikroTik</TabsTrigger>
           </TabsList>
           <TabsContent value="conf" className="grid gap-4 pt-2">
-            {conf && peer.has_private_key && !router && (
-              <div className="mx-auto rounded-xl bg-white p-3">
-                <QRCodeSVG value={conf} size={232} level="M" />
+            {conf && peer.has_private_key && !router ? (
+              <div className="grid items-start gap-4 sm:grid-cols-[auto_minmax(0,1fr)]">
+                <div className="mx-auto rounded-xl bg-white p-3">
+                  <QRCodeSVG value={conf} size={200} level="M" />
+                </div>
+                <CodeBlock text={conf} className="max-h-64 sm:max-h-80" />
               </div>
+            ) : (
+              <CodeBlock text={conf ?? "Loading…"} className="max-h-80" />
             )}
-            <pre className="max-h-72 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed">
-              {conf ?? "Loading…"}
-            </pre>
             {router && (
               <p className="text-xs text-muted-foreground">
                 Includes <span className="font-mono">PostUp</span> forwarding rules for Linux/wg-quick. On OpenWrt,

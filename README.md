@@ -190,7 +190,7 @@ Set `WGDASH_TLS` in `/etc/default/wgdash`, or pass `--https auto|self` to the in
 
 ## Updating and uninstalling
 
-The dashboard asks GitHub for new releases twice a day and shows a notice when one exists. **Settings → Software** has the details and a *Check now* button. Nothing is installed automatically.
+The dashboard asks GitHub for new releases twice a day. When one exists it shows a notice with the release notes, and a small marker stays in the header until you update. **Settings → Software** has the details, the notes for the running version and a *Check now* button. Nothing is installed automatically, and after an update the dashboard tells you what changed. All notes are in [CHANGELOG.md](CHANGELOG.md).
 
 To update, on the VPS:
 
@@ -204,6 +204,21 @@ Peers stay connected through an update: the WireGuard interfaces live in the ker
 Re-running the installer also updates, and additionally refreshes the systemd unit and sysctl settings. Use that when the release notes mention changes to them.
 
 Set `WGDASH_UPDATE_CHECK=0` in `/etc/default/wgdash` to turn the check off. The dashboard then makes no outbound requests, unless `WGDASH_TLS=auto` is fetching certificates.
+
+### Backup and restore
+
+**Settings → Backup and restore** downloads one file with every network, peer and key plus the server settings, optionally encrypted with a passphrase, and restores such a file. Restoring replaces the networks and peers on the server; it asks for the admin password and for confirmation first.
+
+Sign-in settings (password, two-factor codes, passkeys, allowed networks) are never part of a backup, so restoring one on a new server keeps that server's own login.
+
+From the shell:
+
+```bash
+sudo wgdash backup > wgdash-backup.json     # set WGDASH_BACKUP_PASSPHRASE to encrypt it
+sudo wgdash restore wgdash-backup.json && sudo systemctl reload wgdash
+```
+
+An unencrypted backup contains every private key in readable form: store it like a password.
 
 To uninstall, run the installer with `--uninstall`. It stops the service and removes the interfaces, routes, rules and firewall table wgdash created, plus its binary and unit. State and keys in `/var/lib/wgdash` are kept unless you add `--purge`.
 
@@ -231,6 +246,8 @@ wgdash apply                  re-apply state to the host
 wgdash down                   remove every interface, route, rule and nft table wgdash created
 wgdash peer-conf NAME         print a peer's client config
 wgdash update [-check]        install the latest release and restart the service
+wgdash backup                 print a backup of the configuration (WGDASH_BACKUP_PASSPHRASE encrypts it)
+wgdash restore FILE           restore a backup; the login is not changed
 wgdash reset-login            remove 2FA, passkeys and the allowed-networks list (keeps the password)
 wgdash tls-fingerprint        SHA-256 fingerprint of the self-signed certificate
 wgdash version
@@ -311,7 +328,7 @@ deploy/              install.sh, systemd unit
 
 To add more shadcn components: `cd web && npx shadcn@latest add <component>`. `components.json` is already set up.
 
-Releases are built by CI when a `v*` tag is pushed.
+Releases are built by CI when a `v*` tag is pushed. The release notes are that version's section of [CHANGELOG.md](CHANGELOG.md), which is also compiled into the binary, so add the section before tagging.
 
 ## License
 

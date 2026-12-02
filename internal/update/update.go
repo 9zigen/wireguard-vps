@@ -44,6 +44,36 @@ type Info struct {
 	Available bool   `json:"available"`  // Latest is newer than Current
 	CheckedAt int64  `json:"checked_at"` // unix time of the last attempt (0 = never)
 	Error     string `json:"error"`      // why the last attempt failed
+
+	Notes        string `json:"notes"`         // release notes of Latest (markdown), when it is newer
+	CurrentNotes string `json:"current_notes"` // release notes of the running version (markdown)
+}
+
+// maxNotes bounds release notes taken from the network.
+const maxNotes = 16 << 10
+
+// Notes returns the section of a changelog (headings like "## v1.2.3") for a version, or "".
+func Notes(changelog, version string) string {
+	want, ok := parse(version)
+	if !ok {
+		return ""
+	}
+	var out []string
+	in := false
+	for _, line := range strings.Split(changelog, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			in = false
+			if f := strings.Fields(line); len(f) > 1 {
+				v, ok := parse(f[1])
+				in = ok && v == want
+			}
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 // parse reads "v1.2.3" (also "1.2.3" and git-describe forms like "v1.2.3-4-gabc123-dirty").
@@ -108,32 +138,44 @@ func get(ctx context.Context, client *http.Client, url string, limit int64) ([]b
 	return b, nil
 }
 
-// Latest returns the tag and release-notes URL of the newest published release.
-func Latest(ctx context.Context, client *http.Client, api string) (tag, url string, err error) {
+// Release is a published release.
+type Release struct {
+	Tag   string
+	URL   string // release page
+	Notes string // release notes (markdown)
+}
+
+// Latest returns the newest published release.
+func Latest(ctx context.Context, client *http.Client, api string) (Release, error) {
 	b, err := get(ctx, client, api+"/repos/"+Repo+"/releases/latest", 1<<20)
 	if err != nil {
-		return "", "", err
+		return Release{}, err
 	}
 	var r struct {
-		Tag string `json:"tag_name"`
-		URL string `json:"html_url"`
+		Tag  string `json:"tag_name"`
+		URL  string `json:"html_url"`
+		Body string `json:"body"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil || r.Tag == "" {
-		return "", "", errors.New("unexpected answer from the release API")
+		return Release{}, errors.New("unexpected answer from the release API")
 	}
 	if !strings.HasPrefix(r.URL, "https://github.com/") {
 		r.URL = "https://github.com/" + Repo + "/releases"
 	}
-	return r.Tag, r.URL, nil
+	if len(r.Body) > maxNotes {
+		r.Body = r.Body[:maxNotes]
+	}
+	return Release{Tag: r.Tag, URL: r.URL, Notes: strings.TrimSpace(strings.ReplaceAll(r.Body, "\r\n", "\n"))}, nil
 }
 
 // ------------------------------------------------------------------------ checker
 
 // Checker looks for new releases in the background and remembers the answer.
 type Checker struct {
-	Current string
-	API     string
-	Client  *http.Client
+	Current   string
+	API       string
+	Client    *http.Client
+	Changelog string // the changelog compiled into this build, for CurrentNotes
 
 	mu   sync.Mutex
 	info Info
@@ -149,20 +191,24 @@ func (c *Checker) Info() Info {
 	defer c.mu.Unlock()
 	i := c.info
 	i.Enabled, i.Current = true, c.Current
+	i.CurrentNotes = Notes(c.Changelog, c.Current)
+	if !i.Available {
+		i.Notes = ""
+	}
 	return i
 }
 
 // Check asks GitHub now. A failed check keeps the last known release.
 func (c *Checker) Check(ctx context.Context) Info {
-	tag, url, err := Latest(ctx, c.Client, c.API)
+	rel, err := Latest(ctx, c.Client, c.API)
 	c.mu.Lock()
 	c.info.CheckedAt = time.Now().Unix()
 	if err != nil {
 		c.info.Error = err.Error()
 	} else {
 		c.info.Error = ""
-		c.info.Latest, c.info.URL = tag, url
-		c.info.Available = Newer(c.Current, tag)
+		c.info.Latest, c.info.URL, c.info.Notes = rel.Tag, rel.URL, rel.Notes
+		c.info.Available = Newer(c.Current, rel.Tag)
 	}
 	c.mu.Unlock()
 	return c.Info()

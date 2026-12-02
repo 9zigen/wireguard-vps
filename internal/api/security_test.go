@@ -263,3 +263,51 @@ func TestPasswordLoginNeedsPasskey(t *testing.T) {
 		t.Fatalf("passkey on an IP address: %d %v", code, m)
 	}
 }
+
+func TestBackupAndRestoreEndpoints(t *testing.T) {
+	_, st, c := newTestServer(t)
+	if code, _, _ := c.do("POST", "/api/login", `{"password":"correct horse"}`, false); code != 200 {
+		t.Fatal("login")
+	}
+	nid := st.Snapshot().Networks[0].ID
+	if code, _, _ := c.do("POST", "/api/peers", `{"name":"phone","network_id":"`+nid+`"}`, true); code != 200 {
+		t.Fatal("create peer")
+	}
+	// the file holds every key: the password is asked again
+	if code, _, _ := c.do("POST", "/api/backup", `{"password":"nope"}`, true); code != 401 {
+		t.Fatalf("backup with a wrong password = %d", code)
+	}
+	code, _, backup := c.do("POST", "/api/backup", `{"password":"correct horse","passphrase":"s3cret passphrase"}`, true)
+	if code != 200 || !store.BackupEncrypted([]byte(backup)) || strings.Contains(backup, "phone") {
+		t.Fatalf("encrypted backup: %d %s", code, backup)
+	}
+
+	// change things, then put the backup back
+	pid := st.Snapshot().Peers[0].ID
+	if code, _, _ := c.do("DELETE", "/api/peers/"+pid, "", true); code != 200 {
+		t.Fatal("delete peer")
+	}
+	if code, m, _ := c.do("POST", "/api/restore", `{"password":"correct horse","passphrase":"wrong","backup":`+backup+`}`, true); code != 400 {
+		t.Fatalf("restore with the wrong passphrase: %d %v", code, m)
+	}
+	if len(st.Snapshot().Peers) != 0 {
+		t.Fatal("failed restore changed the state")
+	}
+	if code, _, _ := c.do("POST", "/api/restore", `{"password":"nope","passphrase":"s3cret passphrase","backup":`+backup+`}`, true); code != 401 {
+		t.Fatal("restore with a wrong password accepted")
+	}
+	code, m, _ := c.do("POST", "/api/restore", `{"password":"correct horse","passphrase":"s3cret passphrase","backup":`+backup+`}`, true)
+	if code != 200 || m["ok"] != true {
+		t.Fatalf("restore: %d %v", code, m)
+	}
+	if p := st.Snapshot().Peer(pid); p == nil || p.Name != "phone" {
+		t.Fatal("peer not restored")
+	}
+	// still signed in with the same password: the login is not part of a backup
+	if code, _, _ := c.do("GET", "/api/state", "", false); code != 200 {
+		t.Fatal("restore signed the admin out")
+	}
+	if code, _, _ := c.do("POST", "/api/restore", `{"password":"correct horse","backup":{"hello":1}}`, true); code != 400 {
+		t.Fatal("a random file was restored")
+	}
+}

@@ -82,6 +82,9 @@ export interface UpdateInfo {
   available: boolean
   checked_at: number
   error: string
+  /** release notes (Markdown) of the newer release, and of the running version */
+  notes: string
+  current_notes: string
 }
 
 export interface PeerStatus {

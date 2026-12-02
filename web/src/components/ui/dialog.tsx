@@ -2,6 +2,7 @@ import * as React from "react"
 import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
+import { EASE_OUT, recentOrigin, reducedMotion } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
 function Dialog(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
@@ -33,34 +34,117 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
   )
 }
 
-function DialogContent({
+// The panel opens by growing out of the control that was clicked (a clip-path morph, so the
+// content is never squashed), and when its content changes size it grows into the new shape.
+//
+// It runs from a callback ref, not a layout effect: inside Radix's portal and presence wrappers
+// the panel node is attached after the component's own layout effects, so an effect saw null.
+function morph(el: HTMLDivElement): (() => void) | undefined {
+  if (reducedMotion()) return
+  const to = el.getBoundingClientRect()
+  const radius = getComputedStyle(el).borderRadius || "10px"
+  const from = recentOrigin()
+  const open = `inset(0px 0px 0px 0px round ${radius})`
+  if (from && to.width > 0 && to.height > 0) {
+    const keep = 44 // always start from a visible piece of the panel
+    const clamp = (v: number, max: number) => Math.min(Math.max(v, 0), Math.max(max, 0))
+    const top = clamp(from.top - to.top, to.height - keep)
+    const left = clamp(from.left - to.left, to.width - keep)
+    const bottom = clamp(to.bottom - from.bottom, to.height - top - keep)
+    const right = clamp(to.right - from.right, to.width - left - keep)
+    const dx = (from.left + from.width / 2 - (to.left + to.width / 2)) * 0.1
+    const dy = (from.top + from.height / 2 - (to.top + to.height / 2)) * 0.1
+    el.animate(
+      [
+        {
+          clipPath: `inset(${top}px ${right}px ${bottom}px ${left}px round 12px)`,
+          transform: `translate(${dx}px, ${dy}px) scale(0.98)`,
+          opacity: 0.4,
+        },
+        { clipPath: open, transform: "none", opacity: 1 },
+      ],
+      { duration: 380, easing: EASE_OUT },
+    )
+  } else {
+    el.animate(
+      [
+        { opacity: 0, transform: "scale(0.97)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 220, easing: EASE_OUT },
+    )
+  }
+  let w = el.offsetWidth
+  let h = el.offsetHeight
+  const ro = new ResizeObserver(() => {
+    const dw = el.offsetWidth - w
+    const dh = el.offsetHeight - h
+    w = el.offsetWidth
+    h = el.offsetHeight
+    if (dw < 12 && dh < 12) return // shrinking and small changes need no help
+    const x = Math.max(dw, 0) / 2
+    const y = Math.max(dh, 0) / 2
+    el.animate([{ clipPath: `inset(${y}px ${x}px ${y}px ${x}px round ${radius})` }, { clipPath: open }], {
+      duration: 300,
+      easing: EASE_OUT,
+    })
+  })
+  ro.observe(el)
+  return () => ro.disconnect()
+}
+
+function DialogPanel({
   className,
   children,
   showCloseButton = true,
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & { showCloseButton?: boolean }) {
+  // Radix composes this ref with its own and may re-attach it on any re-render, so the morph
+  // starts once per panel node and is stopped when the panel unmounts.
+  const node = React.useRef<HTMLDivElement | null>(null)
+  const stop = React.useRef<(() => void) | undefined>(undefined)
+  const morphRef = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      if (typeof ref === "function") ref(el)
+      else if (ref) ref.current = el
+      if (!el || el === node.current) return
+      stop.current?.()
+      node.current = el
+      stop.current = morph(el)
+    },
+    [ref],
+  )
+  React.useEffect(() => () => stop.current?.(), [])
+  return (
+    <DialogPrimitive.Content
+      ref={morphRef}
+      data-slot="dialog-content"
+      className={cn(
+        "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] grid-cols-[minmax(0,1fr)] gap-4 rounded-lg border bg-background p-4 shadow-lg duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 sm:max-w-lg sm:p-6",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      {showCloseButton && (
+        <DialogPrimitive.Close
+          data-slot="dialog-close"
+          className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+        >
+          <XIcon />
+          <span className="sr-only">Close</span>
+        </DialogPrimitive.Close>
+      )}
+    </DialogPrimitive.Content>
+  )
+}
+
+function DialogContent(props: React.ComponentProps<typeof DialogPrimitive.Content> & { showCloseButton?: boolean }) {
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
-      <DialogPrimitive.Content
-        data-slot="dialog-content"
-        className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
-          className,
-        )}
-        {...props}
-      >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
-          >
-            <XIcon />
-            <span className="sr-only">Close</span>
-          </DialogPrimitive.Close>
-        )}
-      </DialogPrimitive.Content>
+      <DialogPanel {...props} />
     </DialogPortal>
   )
 }
