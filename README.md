@@ -122,6 +122,7 @@ Fully transparent, IPv4 and IPv6. The router peer gets:
 - Every object is tagged `comment="wgdash <iface>"`. The script first removes its own earlier objects, so it is safe to re-run, and an **undo script** removes everything it added.
 - **Test mode** (the default): the public IPv4 and IPv6 reach your network, and replies to connections that came in through the VPS go back through it (connection marks, excluded from FastTrack). The LAN's IPv4 internet stays on your ISP.
 - **Full mode**: the LAN subnets' internet leaves through the VPS, using wgdash's own routing table and firewall rules for the tunnel.
+- **Site mode**: for a router that only bridges its LAN to the other sites (scenario 2). Only the VPN networks go through the tunnel, and the router's internet connection, NAT and firewall stay as they are. It is the default for peers without a public address.
 - **Regular WAN mode**: the tunnel becomes the router's internet uplink. The interface joins your WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and wgdash adds none of its own. Two `/1` routes send all internet traffic through the tunnel without changing your ISP default route. You can list several ISP uplinks (a PPPoE interface, a gateway address); the tunnel moves to the next when one fails. Port forwards must not match the ISP's public address any more: the script creates an address list (`wgdash-wg-vps-public`, holding the tunnel address and the VPS public IPv4) to use as `dst-address-list` in your dst-nat rules, which covers visitors from the internet and LAN clients alike. An option keeps connections that still arrive on the ISP's own address working, by sending their replies back out that uplink.
 - Firewall: new connections arriving through the VPS are dropped, except port forwards (`dst-nat … in-interface=wg-vps`), an optional DMZ host, and VPN peers. Inbound IPv6 to the LAN is opt-in.
 
@@ -131,7 +132,7 @@ Export the router's configuration first (`/export file=before-wgdash`) and start
 
 ### 2. Bridge two or more LANs without internet
 
-A network with egress *none*. Each site advertises its LAN subnet in **routed** mode (no NAT, real addresses on both sides), and the other sites get those subnets in their split-tunnel AllowedIPs. Nothing in the network can reach the internet.
+A network with egress *none*. Each site advertises its LAN subnet in **routed** mode (no NAT, real addresses on both sides), and the other sites get those subnets in their split-tunnel AllowedIPs. Nothing in the network can reach the internet. On a MikroTik, use the **Site** mode of the MikroTik tab; on Linux, the generated config already contains the forwarding rules.
 
 ### 3. Both at once
 

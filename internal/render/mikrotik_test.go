@@ -201,3 +201,75 @@ func TestMikroTikWANMode(t *testing.T) {
 	script, _ = MikroTikScript(st, h, Env{WAN: "eth0"}, MikroTikOpts{Mode: "wan"})
 	contains(t, script, `replace <VPS_PUBLIC_IP>`, `/ip route add dst-address=<VPS_PUBLIC_IP>/32 gateway=pppoe-out1`)
 }
+
+// Site mode: only the VPN networks go through the tunnel; the internet side is untouched.
+func TestMikroTikSiteMode(t *testing.T) {
+	s := newStore(t)
+	bid, err := s.AddNetwork(store.NetworkInput{Name: "bridge", Iface: "wg1", Port: 51821, CIDR: "10.30.0.0/24", Egress: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := func(name, lan string, nat bool) *store.Peer {
+		in := store.PeerInput{Name: ptr(name), NetworkID: &bid, Routing: ptr("split"), NoInternet: ptr(true), SiteNAT: ptr(nat)}
+		if lan != "" {
+			in.RoutedSubnets = &[]string{lan}
+		}
+		return mustPeer(t, s, in)
+	}
+	a := site("site-a", "192.168.10.0/24", false)
+	site("site-b", "192.168.30.0/24", false)
+	st := s.Snapshot()
+	script, err := MikroTikScript(st, st.Peer(a.ID), env0, MikroTikOpts{Mode: "site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, script,
+		// the tunnel carries the bridge network and the other site's LAN, nothing else
+		`allowed-address=10.30.0.0/24,192.168.30.0/24 persistent-keepalive=25s`,
+		`/ip address add address=10.30.0.2/24 interface=wg-vps`,
+		`/ip route add dst-address=192.168.30.0/24 gateway=wg-vps`,
+		`/ip firewall address-list add list="wgdash-wg-vps" address=192.168.30.0/24`,
+		`chain=srcnat out-interface=wg-vps dst-address-list="wgdash-wg-vps" action=accept`,
+		`chain=forward in-interface=wg-vps src-address-list="wgdash-wg-vps" action=accept`,
+		`chain=forward out-interface=wg-vps dst-address-list="wgdash-wg-vps" action=accept`,
+		`chain=input in-interface=wg-vps src-address-list="wgdash-wg-vps" protocol=icmp action=accept`,
+	)
+	// nothing that belongs to the internet-facing modes
+	for _, bad := range []string{"0.0.0.0/0", "0.0.0.0/1", "/routing table add", "/routing rule add", "mark-", "action=drop",
+		"action=masquerade", "interface list member add", "192.168.10.0/24"} {
+		if strings.Contains(script, bad) {
+			t.Errorf("site mode must not contain %q", bad)
+		}
+	}
+	for _, l := range strings.Split(script, "\n") {
+		for _, r := range l {
+			if r > 127 {
+				t.Errorf("non-ASCII in script: %s", l)
+				break
+			}
+		}
+	}
+
+	// "Masquerade (NAT)" on the peer: the other sites enter this LAN as the router
+	c := site("site-c", "192.168.40.0/24", true)
+	st = s.Snapshot()
+	script, _ = MikroTikScript(st, st.Peer(c.ID), env0, MikroTikOpts{Mode: "site"})
+	contains(t, script, `chain=srcnat src-address-list="wgdash-wg-vps" out-interface=!wg-vps action=masquerade`,
+		`chain=srcnat out-interface=wg-vps dst-address-list="wgdash-wg-vps" action=accept`)
+
+	// a peer without an announced LAN can only reach the sites as the router itself
+	d := site("site-d", "", false)
+	st = s.Snapshot()
+	script, _ = MikroTikScript(st, st.Peer(d.ID), env0, MikroTikOpts{Mode: "site"})
+	contains(t, script, `chain=srcnat out-interface=wg-vps action=masquerade`)
+	if strings.Contains(script, "action=accept comment=\"wgdash wg-vps: no NAT") {
+		t.Error("no-NAT rule added although the LAN is not announced")
+	}
+
+	// a home router asked for site mode is told the public addresses are not set up
+	nid := net0(s).ID
+	h := mustPeer(t, s, store.PeerInput{Name: ptr("home"), NetworkID: &nid, PublicIPv4: ptr("auto"), RoutedSubnets: &[]string{"192.168.1.0/24"}})
+	st = s.Snapshot()
+	script, _ = MikroTikScript(st, st.Peer(h.ID), env0, MikroTikOpts{Mode: "site"})
+	contains(t, script, `site mode does not set up those public addresses`)
+}

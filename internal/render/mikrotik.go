@@ -32,10 +32,13 @@ const (
 	MikroTikFull    = "full"
 	MikroTikInbound = "inbound"
 	MikroTikWAN     = "wan"
+	// MikroTikSite joins the router's LAN to the other sites and nothing else: the tunnel only
+	// carries the VPN networks, the router's internet connection and firewall stay as they are.
+	MikroTikSite = "site"
 )
 
 type MikroTikOpts struct {
-	Mode        string   `json:"mode"`         // full | inbound
+	Mode        string   `json:"mode"`         // inbound | full | wan | site
 	Iface       string   `json:"iface"`        // new WireGuard interface name
 	ListenPort  int      `json:"listen_port"`  // local port (must not clash with other WireGuard interfaces)
 	LANIface    string   `json:"lan_iface"`    // LAN bridge/interface (IPv6 prefix is advertised there)
@@ -62,8 +65,8 @@ func (o *MikroTikOpts) normalize(p *store.Peer) error {
 	if o.Mode == "" {
 		o.Mode = MikroTikInbound
 	}
-	if o.Mode != MikroTikFull && o.Mode != MikroTikInbound && o.Mode != MikroTikWAN {
-		return &store.ValidationError{Msg: "mode must be inbound, full or wan"}
+	if o.Mode != MikroTikFull && o.Mode != MikroTikInbound && o.Mode != MikroTikWAN && o.Mode != MikroTikSite {
+		return &store.ValidationError{Msg: "mode must be inbound, full, wan or site"}
 	}
 	if o.WANList == "" {
 		o.WANList = "WAN"
@@ -207,8 +210,22 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	vpn4 = slicesWithout(vpn4, p.PublicPrefixes)
 	vpn6 = slicesWithout(vpn6, p.PublicPrefixes)
 
+	site := o.Mode == MikroTikSite
+	if site && EffectiveRouting(st, p) != store.RoutingFull {
+		// honour the peer's own routing: split adds its extra AllowedIPs, custom is used as is
+		vpn4, vpn6 = split46(ClientAllowedIPs(st, p))
+		vpn4, vpn6 = slicesWithout(vpn4, p.PublicPrefixes), slicesWithout(vpn6, p.PublicPrefixes)
+	}
+	// The tunnel accepts and carries everything in the other modes; a site only the VPN networks.
+	allowed := "0.0.0.0/0,::/0"
+	if site {
+		allowed = strings.Join(append(append([]string{}, vpn4...), vpn6...), ",")
+	}
+
 	modeText := "test - public IP inbound only; the LAN's IPv4 internet keeps using the ISP"
 	switch o.Mode {
+	case MikroTikSite:
+		modeText = "site - joins this LAN to the other sites; the router's internet connection is not touched"
 	case MikroTikFull:
 		modeText = "full - all LAN internet leaves through the VPS"
 	case MikroTikWAN:
@@ -231,6 +248,9 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	for _, pp := range p.PublicPrefixes {
 		w("# Public prefix %s is routed to this router without NAT.", pp)
 	}
+	if site && (pub4 != "" || len(p.PublicPrefixes) > 0) {
+		w("# Note: site mode does not set up those public addresses. Use test, full or regular WAN mode for them.")
+	}
 	w("# Adds a new interface %q; existing interfaces, routes and rules are left untouched.", wg)
 	w("# Everything is tagged comment=%q. Safe to re-run. Requires RouterOS 7.1+.", tag)
 	w("")
@@ -245,8 +265,8 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	if p.Keepalive > 0 {
 		ka = fmt.Sprintf(" persistent-keepalive=%ds", p.Keepalive)
 	}
-	w("/interface wireguard peers add interface=%s public-key=%s preshared-key=%s endpoint-address=%s endpoint-port=%d allowed-address=0.0.0.0/0,::/0%s %s",
-		wg, q(n.PublicKey), q(p.PSK), q(endpoint), n.Port, ka, c("VPS"))
+	w("/interface wireguard peers add interface=%s public-key=%s preshared-key=%s endpoint-address=%s endpoint-port=%d allowed-address=%s%s %s",
+		wg, q(n.PublicKey), q(p.PSK), q(endpoint), n.Port, allowed, ka, c("VPS"))
 	w("")
 	w("# --- addresses")
 	w("/ip address add address=%s/%d interface=%s %s", p.Address, prefixLen(n.CIDR), wg, c(""))
@@ -254,6 +274,9 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 		w("/ipv6 address add address=%s/%d interface=%s advertise=no %s", p.Address6, prefixLen(n.CIDR6), wg, c(""))
 	}
 	for _, pp := range pub6 {
+		if site {
+			break
+		}
 		if a, ok := first64(pp); ok {
 			w("/ipv6 address add address=%s interface=%s advertise=yes %s", a, o.LANIface, c("public prefix "+pp+" on LAN"))
 		}
@@ -277,6 +300,10 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 		}
 	}
 	w("")
+	if site {
+		siteMode(w, top, c, o, p, len(vpn6) > 0)
+		return b.String(), nil
+	}
 	if o.Mode == MikroTikWAN {
 		wanMode(w, top, c, o, p, vpsAddr, len(pub6) > 0 || n.CIDR6 != "", pub4)
 		return b.String(), nil
@@ -334,6 +361,42 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	w("")
 	w(":log info \"wgdash: %s configured (%s mode)\"", wg, o.Mode)
 	return b.String(), nil
+}
+
+// siteMode writes the "site" part of the script: NAT behaviour between the sites and the few
+// firewall rules that let them talk. Nothing about the router's internet connection changes.
+func siteMode(w func(string, ...any), top func(menu, args string), c func(string) string, o MikroTikOpts, p *store.Peer, v6 bool) {
+	wg := o.Iface
+	list := q("wgdash-" + wg)
+	if len(p.RoutedSubnets) == 0 {
+		w("# --- NAT: this router's LAN is not announced to the other sites (the peer has no LAN subnet in")
+		w("# wgdash), so its devices reach them as the router's tunnel address %s.", p.Address)
+		top("/ip firewall nat", fmt.Sprintf("chain=srcnat out-interface=%s action=masquerade %s", wg, c("LAN reaches the sites as the router")))
+	} else {
+		w("# --- NAT: traffic between the sites is routed, not translated, so both sides see real addresses.")
+		w("# This rule comes first so a general masquerade rule cannot catch it.")
+		top("/ip firewall nat", fmt.Sprintf("chain=srcnat out-interface=%s dst-address-list=%s action=accept %s", wg, list, c("no NAT towards the sites")))
+		if p.SiteNAT {
+			w("# \"Masquerade (NAT)\" is set on the peer: devices from the other sites appear in this LAN as the")
+			w("# router, so LAN hosts need no route back (use it when this router is not the LAN's gateway).")
+			w("/ip firewall nat add chain=srcnat src-address-list=%s out-interface=!%s action=masquerade %s", list, wg, c("sites enter the LAN as the router"))
+		}
+	}
+	w("")
+	w("# --- firewall: let the sites talk to each other. The tunnel only accepts the VPN networks, so no")
+	w("# drop rules are needed; your internet firewall is not involved.")
+	top("/ip firewall filter", fmt.Sprintf("chain=input in-interface=%s src-address-list=%s protocol=icmp action=accept %s", wg, list, c("ping from the sites")))
+	top("/ip firewall filter", fmt.Sprintf("chain=forward out-interface=%s dst-address-list=%s action=accept %s", wg, list, c("to the sites")))
+	top("/ip firewall filter", fmt.Sprintf("chain=forward in-interface=%s src-address-list=%s action=accept %s", wg, list, c("from the sites")))
+	if v6 {
+		top("/ipv6 firewall filter", fmt.Sprintf("chain=input in-interface=%s src-address-list=%s protocol=icmpv6 action=accept %s", wg, list, c("ping from the sites")))
+		top("/ipv6 firewall filter", fmt.Sprintf("chain=forward out-interface=%s dst-address-list=%s action=accept %s", wg, list, c("to the sites")))
+		top("/ipv6 firewall filter", fmt.Sprintf("chain=forward in-interface=%s src-address-list=%s action=accept %s", wg, list, c("from the sites")))
+	}
+	w("# To manage this router from the other sites as well (Winbox, SSH), add an input rule for that")
+	w("# service with in-interface=%s src-address-list=%s.", wg, list)
+	w("")
+	w(":log info \"wgdash: %s configured (site)\"", wg)
 }
 
 // wanMode writes the "regular WAN" part of the script: after it, the router treats the tunnel

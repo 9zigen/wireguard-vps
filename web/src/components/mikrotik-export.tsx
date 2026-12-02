@@ -12,12 +12,13 @@ import { api, type Peer } from "@/lib/api"
 import { toList } from "@/lib/format"
 import { isV6 } from "@/lib/templates"
 
-type Mode = "inbound" | "full" | "wan"
+type Mode = "inbound" | "full" | "wan" | "site"
 
 const MODE_HELP: Record<Mode, string> = {
   inbound:
     "Safe first test: the public IPv4 and IPv6 prefix reach your network and replies return through the VPS, but your LAN keeps browsing via your ISP over IPv4. Only IPv6 from the new public prefix uses the VPS. Nothing existing is changed.",
   full: "All LAN internet leaves from the VPS's public IP, using wgdash's own routing table and firewall rules for the tunnel. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes.",
+  site: "Joins this router's LAN to the other sites and nothing more. Only the VPN networks go through the tunnel; the router's internet connection, NAT and firewall stay exactly as they are.",
   wan: "The tunnel becomes your internet uplink. It joins the WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and all internet traffic (the router's own included) goes through the VPS. wgdash adds no firewall rules of its own.",
 }
 
@@ -34,7 +35,8 @@ function copy(text: string) {
 
 export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?: string }) {
   const [o, setO] = React.useState({
-    mode: "inbound" as Mode,
+    // a peer without public addresses is a site: its router only needs the LAN-to-LAN part
+    mode: (peer.public_ipv4 || peer.public_prefixes.length ? "inbound" : "site") as Mode,
     iface: "wg-vps",
     listen_port: "13232",
     lan_iface: "bridge",
@@ -82,6 +84,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
           <ToggleGroupItem value="inbound">Test · inbound only</ToggleGroupItem>
           <ToggleGroupItem value="full">Full · LAN internet</ToggleGroupItem>
           <ToggleGroupItem value="wan">Regular WAN</ToggleGroupItem>
+          <ToggleGroupItem value="site">Site · LANs only</ToggleGroupItem>
         </ToggleGroup>
       </Field>
 
@@ -92,10 +95,32 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
         <Field label="Local listen port" hint="Pick one your other WireGuard interfaces don't use.">
           <Input type="number" value={o.listen_port} onChange={(e) => set("listen_port", e.target.value)} />
         </Field>
-        <Field label="LAN interface" hint={hasV6 ? "The IPv6 prefix is advertised here." : "Usually the bridge."}>
-          <Input className="font-mono" value={o.lan_iface} onChange={(e) => set("lan_iface", e.target.value)} />
-        </Field>
+        {o.mode !== "site" && (
+          <Field label="LAN interface" hint={hasV6 ? "The IPv6 prefix is advertised here." : "Usually the bridge."}>
+            <Input className="font-mono" value={o.lan_iface} onChange={(e) => set("lan_iface", e.target.value)} />
+          </Field>
+        )}
       </div>
+
+      {o.mode === "site" && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {peer.routed_subnets.length > 0 ? (
+            <>
+              This site announces <span className="font-mono text-foreground">{peer.routed_subnets.join(", ")}</span>{" "}
+              and is{" "}
+              {peer.site_nat
+                ? "set to masquerade: devices from the other sites appear in its LAN as the router"
+                : "routed: both sides see each other's real addresses"}
+              . Change either under “LAN behind this peer” in the peer's settings.
+            </>
+          ) : (
+            <>
+              This peer has no LAN subnet in wgdash, so its devices reach the other sites as the router and cannot be
+              reached from them. To make it two-way, add the subnet under “LAN behind this peer” in the peer's settings.
+            </>
+          )}
+        </p>
+      )}
 
       {o.mode === "full" && (
         <Field label="LAN IPv4 subnets" hint="Sources whose internet traffic moves to the VPS.">
@@ -142,7 +167,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
-        {peer.public_ipv4_resolved && (
+        {peer.public_ipv4_resolved && o.mode !== "site" && (
           <Field
             label="DMZ host (optional)"
             hint={`Forward every port of ${peer.public_ipv4_resolved} to one LAN host. Otherwise add dst-nat rules with in-interface=${o.iface}; connections arrive addressed to ${peer.address}.`}
@@ -155,7 +180,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             />
           </Field>
         )}
-        {hasV6 && o.mode !== "wan" && (
+        {hasV6 && o.mode !== "wan" && o.mode !== "site" && (
           <SwitchRow
             title="Allow inbound IPv6 to the LAN"
             description="Fully transparent: every LAN device with a public IPv6 address is reachable from the internet. Leave off to rely on the router's firewall."
@@ -204,17 +229,25 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
               <code className="font-mono">/interface wireguard peers print detail where interface={o.iface}</code>, or
               watch the status on the Peers page.
             </li>
-            <li>
-              <b className="text-foreground">4.</b> Test from outside, e.g.{" "}
-              <code className="font-mono">curl -6 https://ifconfig.co</code> on a LAN host shows the public prefix
-              {o.mode !== "inbound" && (
-                <>
-                  , and <code className="font-mono">curl -4 https://ifconfig.co</code> shows{" "}
-                  {peer.public_ipv4_resolved || "the VPS IP"}
-                </>
-              )}
-              .
-            </li>
+            {o.mode === "site" ? (
+              <li>
+                <b className="text-foreground">4.</b> From a device in this LAN, ping a device in another site's LAN,
+                and the other way round. If one direction fails, check that site's own firewall and that the LAN subnets
+                don't overlap.
+              </li>
+            ) : (
+              <li>
+                <b className="text-foreground">4.</b> Test from outside, e.g.{" "}
+                <code className="font-mono">curl -6 https://ifconfig.co</code> on a LAN host shows the public prefix
+                {o.mode !== "inbound" && (
+                  <>
+                    , and <code className="font-mono">curl -4 https://ifconfig.co</code> shows{" "}
+                    {peer.public_ipv4_resolved || "the VPS IP"}
+                  </>
+                )}
+                .
+              </li>
+            )}
           </ol>
 
           <details className="group rounded-lg border">
@@ -243,7 +276,21 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
 
           <Alert>
             <ShieldAlertIcon />
-            {o.mode === "wan" ? (
+            {o.mode === "site" ? (
+              <>
+                <AlertTitle>What this changes on the router</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    It adds the interface {o.iface}, routes to the other sites' networks, one NAT rule that keeps
+                    traffic between the sites from being translated, and three firewall rules that let the sites talk
+                    and ping the router. Your internet connection, default route and existing rules are not modified.
+                    Everything is tagged <code className="font-mono">wgdash {o.iface}</code>, and the undo script
+                    removes it.
+                  </p>
+                  <p>Every site needs its own LAN subnet: two sites using the same range cannot be bridged.</p>
+                </AlertDescription>
+              </>
+            ) : o.mode === "wan" ? (
               <>
                 <AlertTitle>What this changes on the router</AlertTitle>
                 <AlertDescription>
