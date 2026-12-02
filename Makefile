@@ -26,7 +26,7 @@ dist: web
 	@rm -rf dist && mkdir -p dist
 	@set -e; for arch in amd64 arm64; do \
 	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o dist/wgdash-$$arch/wgdash ./cmd/wgdash; \
-	  cp deploy/install.sh deploy/wgdash.service README.md dist/wgdash-$$arch/; \
+	  cp deploy/install.sh deploy/wgdash.service README.md LICENSE dist/wgdash-$$arch/; \
 	  tar -C dist -czf dist/wgdash-linux-$$arch.tar.gz wgdash-$$arch; \
 	done
 	@cp deploy/install.sh dist/install.sh

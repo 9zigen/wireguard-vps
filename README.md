@@ -3,6 +3,7 @@
 [![CI](https://github.com/9zigen/wireguard-vps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/9zigen/wireguard-vps/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/9zigen/wireguard-vps?sort=semver)](https://github.com/9zigen/wireguard-vps/releases/latest)
 [![Go version](https://img.shields.io/github/go-mod/go-version/9zigen/wireguard-vps)](go.mod)
+[![License: MIT](https://img.shields.io/github/license/9zigen/wireguard-vps)](LICENSE)
 
 A self-hosted WireGuard server for a VPS, with a web dashboard and flexible routing between networks. It ships as **one static Go binary** with the dashboard embedded: no database, no containers, no wg-quick.
 
@@ -15,7 +16,7 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 </details>
 
-**Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) · [Scenarios](#scenarios) · [Routing recipes](#routing-recipes) · [Dashboard access and security](#dashboard-access-and-security) · [Updating and uninstalling](#updating-and-uninstalling) · [Reference](#reference) · [Troubleshooting](#troubleshooting) · [How it works on the host](#how-it-works-on-the-host) · [Security notes](#security-notes) · [Development](#development)
+**Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) · [Scenarios](#scenarios) · [Routing recipes](#routing-recipes) · [Dashboard access and security](#dashboard-access-and-security) · [Updating and uninstalling](#updating-and-uninstalling) · [Reference](#reference) · [Troubleshooting](#troubleshooting) · [How it works on the host](#how-it-works-on-the-host) · [Security notes](#security-notes) · [Development](#development) · [License](#license)
 
 ## What it does
 
@@ -310,3 +311,7 @@ deploy/              install.sh, systemd unit
 To add more shadcn components: `cd web && npx shadcn@latest add <component>`. `components.json` is already set up.
 
 Releases are built by CI when a `v*` tag is pushed.
+
+## License
+
+[MIT](LICENSE). The release tarballs include the license text.
