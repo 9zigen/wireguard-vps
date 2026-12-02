@@ -327,7 +327,16 @@ func load(path string) (*State, error) {
 	return st, nil
 }
 
-func DefaultState() *State {
+const (
+	DefaultIface = "wg0"
+	DefaultPort  = 51820
+	DefaultCIDR  = "10.8.0.0/24"
+)
+
+func DefaultState() *State { return NewState(DefaultIface, DefaultPort, DefaultCIDR) }
+
+// NewState is a fresh state whose first network uses the given interface, port and subnet.
+func NewState(iface string, port int, cidr string) *State {
 	priv, pub := GenKey()
 	return &State{
 		Version: 1,
@@ -336,13 +345,24 @@ func DefaultState() *State {
 			Secret:     hex.EncodeToString(randBytes(32)),
 		},
 		Networks: []Network{{
-			ID: randID("net-", 4), Name: "default", Iface: "wg0", Port: 51820,
-			CIDR: "10.8.0.0/24", MTU: 1420, Egress: EgressNAT,
+			ID: randID("net-", 4), Name: "default", Iface: iface, Port: port,
+			CIDR: cidr, MTU: 1420, Egress: EgressNAT,
 			PrivateKey: priv, PublicKey: pub,
 		}},
 		Peers: []Peer{},
 		Links: [][2]string{},
 	}
+}
+
+// Create writes a new state file. It refuses to replace an existing one.
+func Create(path string, st *State) error {
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists", path)
+	}
+	if err := Validate(st); err != nil {
+		return err
+	}
+	return (&Store{path: path}).write(st)
 }
 
 func Open(path string) (*Store, error) {

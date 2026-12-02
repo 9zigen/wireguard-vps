@@ -51,6 +51,8 @@ func usage() {
 
 usage:
   wgdash serve [-bind ADDR]   run the dashboard (and apply state on start)
+  wgdash init                 create the state for a new install (done automatically on first use);
+                              prints the first network's interface, UDP port and subnet
   wgdash set-password [-stdin]
   wgdash set-endpoint HOST    public hostname/IP clients connect to
   wgdash apply                re-apply state to the host
@@ -82,7 +84,23 @@ func main() {
 	statePath := env("WGDASH_STATE", "/var/lib/wgdash/state.json")
 	sys := system.New(env("WGDASH_RUN_DIR", "/run/wgdash"), os.Getenv("WGDASH_DRY_RUN") == "1")
 
+	// initState creates the state on first use, with a first network that does not collide
+	// with WireGuard tunnels, ports or subnets already on this host.
+	initState := func() (created bool) {
+		if _, err := os.Stat(statePath); err == nil {
+			return false
+		}
+		d := sys.FreeDefaults()
+		if err := store.Create(statePath, store.NewState(d.Iface, d.Port, d.CIDR)); err != nil {
+			log.Fatal(err)
+		}
+		for _, n := range d.Notes {
+			fmt.Fprintln(os.Stderr, "note:", n)
+		}
+		return true
+	}
 	open := func() *store.Store {
+		initState()
 		st, err := store.Open(statePath)
 		if err != nil {
 			log.Fatal(err)
@@ -96,6 +114,13 @@ func main() {
 		bind := fs.String("bind", env("WGDASH_BIND", "127.0.0.1:8080"), "listen address")
 		_ = fs.Parse(args)
 		serve(open(), sys, *bind, statePath)
+
+	case "init":
+		if !initState() {
+			fmt.Fprintln(os.Stderr, "state already exists, nothing to do")
+		}
+		n := open().Snapshot().Networks[0]
+		fmt.Printf("%s %d %s\n", n.Iface, n.Port, n.CIDR)
 
 	case "set-password":
 		fs := flag.NewFlagSet("set-password", flag.ExitOnError)

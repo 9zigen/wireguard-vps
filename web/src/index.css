@@ -98,6 +98,25 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    /* thin scrollbars drawn from the palette: a quiet thumb, no track */
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent) transparent;
+  }
+  /* browsers without the standard properties (older Safari) */
+  @supports not (scrollbar-width: thin) {
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background: color-mix(in oklch, var(--foreground) 22%, transparent);
+      background-clip: content-box;
+    }
   }
   body {
     @apply bg-background text-foreground antialiased;

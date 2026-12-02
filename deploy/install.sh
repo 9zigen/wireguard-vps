@@ -172,6 +172,13 @@ BIND="$(sed -n 's/^WGDASH_BIND=//p' "$ENV_FILE" | tail -n 1)"
 BIND="${BIND:-127.0.0.1:8080}"
 
 export WGDASH_STATE="$STATE_DIR/state.json"
+# First install: wgdash picks an interface name, UDP port and subnet that do not collide with
+# WireGuard tunnels already on this server, and says so (existing tunnels are left untouched).
+FIRST_NET="$("$PREFIX_BIN" init 2>"$STATE_DIR/.init-notes" || true)"
+INIT_NOTES="$(grep '^note: ' "$STATE_DIR/.init-notes" 2>/dev/null | sed 's/^note: //' || true)"
+rm -f "$STATE_DIR/.init-notes"
+WG_PORT="$(echo "$FIRST_NET" | awk '{print $2}')"
+WG_PORT="${WG_PORT:-51820}"
 [[ -z "$ENDPOINT" ]] || "$PREFIX_BIN" set-endpoint "$ENDPOINT"
 GENERATED_PW=""
 if ! grep -q '"admin_hash": "scrypt' "$WGDASH_STATE" 2>/dev/null; then
@@ -202,9 +209,12 @@ if [[ -n "$OLD_VERSION" ]]; then
 else
   echo "==> wgdash $NEW_VERSION is running on $BIND"
 fi
+if [[ -n "$INIT_NOTES" ]]; then
+  echo "$INIT_NOTES" | sed 's/^/    /'
+fi
 [[ -z "$GENERATED_PW" ]] || echo "    admin password: $GENERATED_PW   (change it in Settings, or: wgdash set-password)"
 if [[ -z "$OLD_VERSION" ]]; then
-  echo "    open 51820/udp in your provider's firewall (plus one port per extra network)"
+  echo "    open $WG_PORT/udp in your provider's firewall (plus one port per extra network)"
   if [[ "$BIND" == 127.0.0.1:* ]]; then
     echo "    from your machine: ssh -L 8080:127.0.0.1:${BIND##*:} root@<vps>   then open http://localhost:8080"
   fi
