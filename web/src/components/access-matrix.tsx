@@ -59,7 +59,10 @@ export function AccessMatrix({ state }: { state: AppState }) {
                       {a.id === b.id ? (
                         <span className="text-muted-foreground/40">·</span>
                       ) : a.reaches.includes(b.id) ? (
-                        <CheckIcon className="mx-auto size-4 text-success" aria-label={`${a.name} reaches ${b.name}`} />
+                        <CheckIcon
+                          className="mx-auto size-4 text-success-text"
+                          aria-label={`${a.name} reaches ${b.name}`}
+                        />
                       ) : (
                         <MinusIcon
                           className="mx-auto size-4 text-muted-foreground/30"
@@ -74,12 +77,12 @@ export function AccessMatrix({ state }: { state: AppState }) {
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       {a.public_ipv4_resolved && (
-                        <Badge variant="success" className="font-mono">
+                        <Badge variant="public" className="font-mono">
                           <GlobeIcon /> {a.public_ipv4_resolved}
                         </Badge>
                       )}
                       {a.public_prefixes.map((pp) => (
-                        <Badge key={pp} variant="success" className="font-mono">
+                        <Badge key={pp} variant="public" className="font-mono">
                           <GlobeIcon /> {pp}
                         </Badge>
                       ))}

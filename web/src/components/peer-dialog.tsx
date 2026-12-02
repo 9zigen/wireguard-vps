@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { useConfirm } from "@/components/confirm"
 import { Field, SwitchRow } from "@/components/field"
 import { MikroTikExport } from "@/components/mikrotik-export"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -101,7 +102,15 @@ function Section({
   )
 }
 
-function TemplatePicker({ onPick }: { onPick: (t: PeerTemplate) => void }) {
+/** The peer that already receives the VPS primary public IPv4 (other than `except`), if any. */
+function primaryIPv4Holder(state: AppState, except?: string) {
+  return state.peers.find(
+    (p) =>
+      p.id !== except && !!p.public_ipv4 && (p.public_ipv4 === "auto" || p.public_ipv4 === state.settings.wan_addr4),
+  )
+}
+
+function TemplatePicker({ onPick, ipv4Holder }: { onPick: (t: PeerTemplate) => void; ipv4Holder?: string }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {PEER_TEMPLATES.map((t) => (
@@ -120,6 +129,11 @@ function TemplatePicker({ onPick }: { onPick: (t: PeerTemplate) => void }) {
           <div className="grid gap-1">
             <span className="text-sm font-semibold">{t.title}</span>
             <span className="text-xs leading-relaxed text-muted-foreground">{t.description}</span>
+            {t.id === "home" && ipv4Holder && (
+              <span className="text-xs leading-relaxed text-warning-text">
+                The public IPv4 already goes to {ipv4Holder}, so this starts with forwarding off.
+              </span>
+            )}
           </div>
         </button>
       ))}
@@ -151,6 +165,10 @@ function PeerDialog({
   const [step, setStep] = React.useState<"pick" | "form">(peer || initialTemplate ? "form" : "pick")
   const [template, setTemplate] = React.useState<PeerTemplate | undefined>(initialTemplate)
 
+  const confirm = useConfirm()
+  // only one peer can receive an address; the server rejects a second one
+  const ipv4Holder = primaryIPv4Holder(state, peer?.id)
+
   const fromTemplate = (t?: PeerTemplate) => ({
     name: peer?.name ?? "",
     network_id: peer?.network_id ?? defaultNetworkFor(state, t, opts.networkId),
@@ -159,7 +177,7 @@ function PeerDialog({
     client_allowed_ips: peer?.client_allowed_ips.join(", ") ?? "",
     routed_subnets: peer?.routed_subnets.join(", ") ?? "",
     site_nat: peer?.site_nat ?? t?.values.site_nat ?? true,
-    public_ipv4: peer?.public_ipv4 ?? t?.values.public_ipv4 ?? "",
+    public_ipv4: peer?.public_ipv4 ?? (ipv4Holder ? "" : (t?.values.public_ipv4 ?? "")),
     public_prefixes: peer?.public_prefixes.join(", ") ?? "",
     keepalive: String(peer?.keepalive ?? t?.values.keepalive ?? 25),
     dns: peer?.dns ?? "",
@@ -231,6 +249,56 @@ function PeerDialog({
       },
     },
   )
+
+  // Forwarding a public address is the one change here that exposes a peer to the internet:
+  // ask before it is saved, and say exactly what will be reachable.
+  const submit = async () => {
+    setErr("")
+    const pub4 = publicAllowed ? f.public_ipv4 : ""
+    const prefixes = publicAllowed ? toList(f.public_prefixes) : []
+    const newPrefixes = prefixes.filter((p) => !peer?.public_prefixes.includes(p))
+    const pub4Changed = pub4 !== "" && pub4 !== (peer?.public_ipv4 ?? "")
+    if (pub4Changed || newPrefixes.length > 0) {
+      const addr = pub4 === "auto" ? state.settings.wan_addr4 || "the VPS public IPv4" : pub4
+      const who = f.name.trim() || "this peer"
+      const kept = [
+        ...state.settings.keep_tcp.map((p) => `tcp/${p}`),
+        ...state.settings.keep_udp.map((p) => `udp/${p}`),
+      ]
+      const ok = await confirm({
+        title: pub4Changed ? `Forward ${addr} to ${who}?` : `Route public prefixes to ${who}?`,
+        description: (
+          <span className="grid gap-2">
+            {pub4Changed && (
+              <span>
+                Every inbound connection to <span className="font-mono text-foreground">{addr}</span> will reach {who}{" "}
+                instead of the VPS, and its outbound traffic will leave from that address.{" "}
+                {kept.length > 0 ? (
+                  <>
+                    Only these ports stay on the VPS:{" "}
+                    <span className="font-mono text-foreground">{kept.join(", ")}</span>.
+                  </>
+                ) : (
+                  "No ports stay on the VPS."
+                )}
+              </span>
+            )}
+            {newPrefixes.length > 0 && (
+              <span>
+                <span className="font-mono text-foreground">{newPrefixes.join(", ")}</span> will be routed to {who}{" "}
+                without NAT, and the internet can open connections to every address in{" "}
+                {newPrefixes.length > 1 ? "those prefixes" : "that prefix"}.
+              </span>
+            )}
+            <span>You can turn this off again by editing the peer.</span>
+          </span>
+        ),
+        confirm: pub4Changed ? "Forward the address" : "Route the prefixes",
+      })
+      if (!ok) return
+    }
+    save.mutate(undefined, { onError: (e) => setErr(e.message) })
+  }
 
   const lanSection = (
     <Section
@@ -309,6 +377,7 @@ function PeerDialog({
 
         {step === "pick" ? (
           <TemplatePicker
+            ipv4Holder={ipv4Holder?.name}
             onPick={(t) => {
               setTemplate(t)
               setF(fromTemplate(t))
@@ -321,8 +390,7 @@ function PeerDialog({
             className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault()
-              setErr("")
-              save.mutate(undefined, { onError: (e) => setErr(e.message) })
+              void submit()
             }}
           >
             <div className="grid gap-4 sm:grid-cols-2">
@@ -446,8 +514,18 @@ function PeerDialog({
                       </>
                     }
                   >
-                    <Switch checked={f.public_ipv4 !== ""} onCheckedChange={setPublic4} />
+                    <Switch
+                      checked={f.public_ipv4 !== ""}
+                      onCheckedChange={setPublic4}
+                      disabled={!!ipv4Holder && wan4.length <= 1 && f.public_ipv4 === ""}
+                    />
                   </SwitchRow>
+                  {ipv4Holder && wan4.length <= 1 && (
+                    <p className="-mt-2 text-xs leading-relaxed text-warning-text">
+                      {state.settings.wan_addr4 || "The public IPv4"} is already forwarded to {ipv4Holder.name}. Turn it
+                      off there first – an address can only go to one peer.
+                    </p>
+                  )}
                   {f.public_ipv4 !== "" && wan4.length > 1 && (
                     <Field label="Address">
                       <Select value={f.public_ipv4} onValueChange={(v) => set("public_ipv4", v)}>
@@ -602,12 +680,12 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
             <LockIcon className="size-4 text-muted-foreground" />
             <span className="text-muted-foreground">Public addresses:</span>
             {peer.public_ipv4_resolved && (
-              <Badge variant="success" className="font-mono">
+              <Badge variant="public" className="font-mono">
                 {peer.public_ipv4_resolved}
               </Badge>
             )}
             {peer.public_prefixes.map((p) => (
-              <Badge key={p} variant="success" className="font-mono">
+              <Badge key={p} variant="public" className="font-mono">
                 {p}
               </Badge>
             ))}

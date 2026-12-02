@@ -111,7 +111,7 @@ export function UpdateCard({ update }: { update: UpdateInfo }) {
             </span>
           )}
         </div>
-        {update.error && <p className="text-xs text-destructive">The last check failed: {update.error}</p>}
+        {update.error && <p className="text-xs text-destructive-text">The last check failed: {update.error}</p>}
         {update.available ? (
           <p className="leading-relaxed">
             Run <CommandLine /> on the VPS. It downloads the release, verifies its checksum, replaces the binary and

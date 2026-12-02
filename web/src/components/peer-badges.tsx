@@ -24,7 +24,7 @@ export function RoutingBadges({ peer: p }: { peer: Peer }) {
       {p.public_ipv4_resolved && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge variant="success" className="font-mono">
+            <Badge variant="public" className="font-mono">
               <GlobeIcon /> {p.public_ipv4_resolved}
             </Badge>
           </TooltipTrigger>
@@ -39,7 +39,7 @@ export function RoutingBadges({ peer: p }: { peer: Peer }) {
       {p.public_prefixes.map((pp) => (
         <Tooltip key={pp}>
           <TooltipTrigger asChild>
-            <Badge variant="success" className="font-mono">
+            <Badge variant="public" className="font-mono">
               <GlobeIcon /> {pp}
             </Badge>
           </TooltipTrigger>

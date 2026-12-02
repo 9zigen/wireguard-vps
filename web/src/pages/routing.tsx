@@ -122,7 +122,7 @@ export function RoutingPage({ state }: { state: AppState }) {
                   </Badge>
                 ))}
                 {pubs.map((p) => (
-                  <Badge key={p.id} variant="success">
+                  <Badge key={p.id} variant="public">
                     public → {p.name}:{" "}
                     <span className="font-mono">
                       {[p.public_ipv4_resolved, ...p.public_prefixes].filter(Boolean).join(", ")}

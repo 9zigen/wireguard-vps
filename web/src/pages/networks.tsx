@@ -53,7 +53,7 @@ export function EgressBadge({ n, state }: { n: Network; state: AppState }) {
       </Badge>
     )
   return (
-    <Badge variant="destructive">
+    <Badge variant="outline" className="text-muted-foreground">
       <ShieldOffIcon /> no internet
     </Badge>
   )

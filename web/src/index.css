@@ -28,6 +28,11 @@
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-public: var(--public);
+  --color-success-text: var(--success-text);
+  --color-warning-text: var(--warning-text);
+  --color-destructive-text: var(--destructive-text);
+  --color-public-text: var(--public-text);
   --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -53,6 +58,13 @@
   --ring: oklch(0.708 0 0);
   --success: oklch(0.627 0.17 149);
   --warning: oklch(0.7 0.15 70);
+  /* "reachable from the internet": its own hue, never shared with a status */
+  --public: oklch(0.55 0.17 262);
+  /* text on a tint of the same hue: the fills above are too light to read as 12px text */
+  --success-text: oklch(0.42 0.12 149);
+  --warning-text: oklch(0.45 0.11 65);
+  --destructive-text: oklch(0.5 0.2 27);
+  --public-text: oklch(0.43 0.17 262);
 }
 
 .dark {
@@ -76,6 +88,11 @@
   --ring: oklch(0.556 0 0);
   --success: oklch(0.72 0.17 149);
   --warning: oklch(0.8 0.15 75);
+  --public: oklch(0.7 0.14 262);
+  --success-text: oklch(0.78 0.16 149);
+  --warning-text: oklch(0.84 0.14 75);
+  --destructive-text: oklch(0.75 0.17 22);
+  --public-text: oklch(0.8 0.11 262);
 }
 
 @layer base {
