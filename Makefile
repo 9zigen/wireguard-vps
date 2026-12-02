@@ -3,7 +3,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 GOOS ?= linux
 GOARCH ?= $(shell go env GOARCH)
 
-.PHONY: all web build dist test dev clean
+.PHONY: all web build dist test lint check hooks format dev clean
 
 all: build
 
@@ -37,6 +37,29 @@ test:
 	go vet ./...
 	go test ./...
 	cd web && npm run typecheck
+
+## lint: formatting and static checks only (no tests) – what the pre-commit hook and CI enforce
+lint: web/node_modules
+	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "not gofmt-formatted:"; echo "$$out"; exit 1; fi
+	go vet ./...
+	cd web && npm run format:check
+	cd web && npm run typecheck
+	sh -n deploy/install.sh
+	sh -n .githooks/pre-commit
+
+## check: lint plus the tests
+check: lint
+	go test ./...
+
+## format: rewrite Go and frontend sources in the project style
+format: web/node_modules
+	gofmt -w $$(git ls-files '*.go')
+	cd web && npm run format
+
+## hooks: run the pre-commit checks on every commit in this clone
+hooks:
+	git config core.hooksPath .githooks
+	@echo "pre-commit hook installed (.githooks/pre-commit); bypass once with: git commit --no-verify"
 
 ## dev: backend in dry-run on :8080 + Vite dev server on :5173 (proxying /api)
 dev:

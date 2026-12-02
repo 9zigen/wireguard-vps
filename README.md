@@ -5,7 +5,7 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/9zigen/wireguard-vps)](go.mod)
 [![License: MIT](https://img.shields.io/github/license/9zigen/wireguard-vps)](LICENSE)
 
-A self-hosted WireGuard server for a VPS, with a web dashboard and flexible routing between networks. It ships as **one static Go binary** with the dashboard embedded: no database, no containers, no wg-quick.
+wgdash turns a VPS into a self-hosted WireGuard server with a web dashboard and flexible routing between networks. It is a single static Go binary with the dashboard built in. There is no database, no container and no wg-quick.
 
 ![Peers](docs/peers.png)
 
@@ -20,16 +20,16 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 ## What it does
 
-- **Several networks.** Each is its own WireGuard interface (`wg0`, `wg1`, …) with its own subnet (IPv4 plus optional IPv6) and UDP port.
-- **Egress per network.** Internet traffic leaves through **VPS NAT**, through an **exit peer** (a home box, another VPS, a residential line), or is **blocked** (a private mesh only).
-- **Site-to-site.** A peer can advertise LAN subnets behind it. The VPS routes them into the tunnel and pushes them to every peer that can reach them.
-- **Network links.** A matrix decides which networks may talk to each other. Everything else is dropped.
-- **Peer isolation.** Optionally block client-to-client traffic inside a network.
-- **Public addresses for peers.** Forward the VPS's public IPv4 1:1 to a peer, and route public IPv6 prefixes to it without NAT.
-- **Inbound default-deny.** The internet can only reach peers you explicitly gave a public address.
-- **Per-peer client routing.** Full tunnel, split tunnel (AllowedIPs computed from what the peer can reach), or custom. Internet access can be switched off per peer.
-- **Dashboard.** Live handshake, transfer and throughput; QR codes and `.conf` downloads; bring-your-own public key; key rotation; a MikroTik RouterOS export; light and dark themes; and a preview of every command and firewall rule it applies.
-- **Protected sign-in.** Two-factor codes, passkeys, an allowlist of networks, built-in HTTPS, and a sign-in log.
+- Runs several networks. Each one is its own WireGuard interface (`wg0`, `wg1`, …) with its own subnet (IPv4 plus optional IPv6) and UDP port.
+- Lets each network choose its egress. Internet traffic leaves through **VPS NAT**, through an **exit peer** (a home box, another VPS, a residential line), or is **blocked** for a private mesh.
+- Connects sites. A peer can advertise the LAN subnets behind it; the VPS routes them into the tunnel and pushes them to every peer that can reach them.
+- Controls which networks may talk to each other with a link matrix. Everything else is dropped.
+- Can isolate peers, blocking client-to-client traffic inside a network.
+- Gives peers public addresses. It forwards the VPS's public IPv4 1:1 to a peer and routes public IPv6 prefixes to it without NAT.
+- Denies inbound traffic by default. The internet reaches only the peers you gave a public address.
+- Sets client routing per peer: full tunnel, split tunnel (AllowedIPs computed from what the peer can reach), or custom. Internet access can be switched off for a single peer.
+- Shows live handshakes, transfer and throughput in the dashboard, with QR codes and `.conf` downloads, bring-your-own public keys, key rotation, a MikroTik RouterOS export, light and dark themes, and a preview of every command and firewall rule it applies.
+- Protects sign-in with two-factor codes, passkeys, an allowlist of networks, built-in HTTPS and a sign-in log.
 
 | | |
 |---|---|
@@ -37,7 +37,7 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 ## Quick start
 
-**You need:** a VPS running Debian, Ubuntu, Fedora or a RHEL-family distribution (amd64 or arm64) with systemd and a kernel that includes WireGuard (Linux 5.6 or newer), and root access.
+You need root access to a VPS running Debian, Ubuntu, Fedora or a RHEL-family distribution (amd64 or arm64), with systemd and a kernel that includes WireGuard (Linux 5.6 or newer).
 
 ### 1. Install
 
@@ -56,19 +56,19 @@ The installer:
 - installs `/usr/local/bin/wgdash` and a hardened systemd unit, and checks that the service stays up;
 - prints a generated **admin password** and the **UDP port to open** in your provider's firewall (51820 by default, plus one port per network you add later).
 
-If the server already has WireGuard set up, the installer leaves it untouched. When `wg0`, UDP 51820 or `10.8.0.0/24` is already in use, by a running interface or a config in `/etc/wireguard`, wgdash's first network gets the next free interface name, port and subnet, and the installer tells you which.
+An existing WireGuard setup is left alone. If `wg0`, UDP 51820 or `10.8.0.0/24` is already taken by a running interface or a config in `/etc/wireguard`, wgdash gives its first network the next free interface name, port and subnet, and the installer tells you which.
 
 <details>
 <summary>Other ways to install</summary>
 
-**From a release tarball**, if you prefer to look before running anything:
+**From a release tarball**, if you want to look before running anything:
 
 ```bash
 tar xzf wgdash-linux-amd64.tar.gz && cd wgdash-amd64
 sudo ./install.sh --endpoint vpn.example.com
 ```
 
-**From source** (needs Go 1.26+ and Node 22+), then copy the tarball to the VPS:
+**From source** (needs Go 1.26+ and Node 22+). Build, then copy the tarball to the VPS:
 
 ```bash
 git clone https://github.com/9zigen/wireguard-vps.git && cd wireguard-vps
@@ -80,7 +80,7 @@ scp dist/wgdash-linux-amd64.tar.gz root@your-vps:
 
 ### 2. Open the dashboard
 
-The VPS needs no desktop or browser. The dashboard listens on `127.0.0.1:8080` on the VPS, and you open it in the browser on your own computer through an SSH tunnel.
+The VPS doesn't need a desktop or a browser. The dashboard listens on `127.0.0.1:8080` on the VPS, and you reach it from your own computer through an SSH tunnel.
 
 1. On your computer, open the tunnel and leave it running:
 
@@ -90,13 +90,13 @@ The VPS needs no desktop or browser. The dashboard listens on `127.0.0.1:8080` o
 
 2. In your browser, open `http://localhost:8080` and sign in with the admin password the installer printed.
 
-If port 8080 is already used on your computer, change the first number (`ssh -L 18080:127.0.0.1:8080 root@your-vps`) and open `http://localhost:18080`.
+If port 8080 is taken on your computer, change the first number (`ssh -L 18080:127.0.0.1:8080 root@your-vps`) and open `http://localhost:18080`.
 
-The tunnel keeps working whatever else you configure later, so it is always a way back in.
+The tunnel keeps working whatever you configure later, so it is always a way back in.
 
 ### 3. Add your first peer
 
-Click **Add peer**, pick what you are connecting (a device, a home router, a site, a server), give it a name, and save. For a phone, scan the QR code with the WireGuard app. For anything else, download the `.conf` file, or use the MikroTik tab for a RouterOS script.
+Click **Add peer**, pick what you are connecting (a device, a home router, a site, a server), give it a name and save. On a phone, scan the QR code with the WireGuard app. For anything else, download the `.conf` file, or use the MikroTik tab to get a RouterOS script.
 
 ![Role picker](docs/roles.png)
 
@@ -110,21 +110,21 @@ The **Networks** page has one-click shortcuts for these three setups.
 
 ### 1. Home router with the VPS's static IP
 
-Fully transparent, IPv4 and IPv6. The router peer gets:
+This is fully transparent, for IPv4 and IPv6. The router peer gets:
 
-- **Public IPv4 passthrough.** A 1:1 DNAT of the VPS address to the router, plus SNAT of the router's outbound traffic to that address. Inbound connections arrive with their real source IP. Ports the VPS itself listens on (SSH, the WireGuard ports, anything else detected with `ss`) stay on the VPS, so you can't lock yourself out. Add more under **Settings → Public addresses**. The dashboard asks for confirmation before it forwards an address.
-- **Routed public prefixes.** For example a /56 your provider routes to the VPS, sent to the router **without NAT**, with inbound allowed. Delegate it to your LAN on the router. wgdash warns when a prefix is only *on-link* on the VPS, because that would need an NDP proxy.
+- **Public IPv4 passthrough.** The VPS address is DNATed 1:1 to the router, and the router's outbound traffic is SNATed to that address. Inbound connections arrive with their real source IP. Ports the VPS itself listens on (SSH, the WireGuard ports, anything else `ss` detects) stay on the VPS, so you can't lock yourself out. You can add more under **Settings → Public addresses**. The dashboard asks for confirmation before it forwards an address.
+- **Routed public prefixes**, for example a /56 your provider routes to the VPS. They go to the router **without NAT**, with inbound allowed, and you delegate them to your LAN on the router. wgdash warns when a prefix is only *on-link* on the VPS, because that would need an NDP proxy.
 - **Full tunnel**, locked, so replies go back through the VPS.
 
-**MikroTik as the home router.** The peer's config dialog has a **MikroTik** tab that generates a RouterOS 7 script (`.rsc`). It adds a *new* WireGuard interface next to whatever the router already has:
+**MikroTik as the home router.** The peer's config dialog has a **MikroTik** tab that generates a RouterOS 7 script (`.rsc`). The script adds a *new* WireGuard interface next to whatever the router already has.
 
-- In test and full mode nothing existing is changed. It uses its own routing table and routing rules, appended after yours. Private destinations (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) stay on the main table, so existing tunnels keep their routes.
+- In test and full mode nothing existing is changed. The script uses its own routing table and routing rules, appended after yours. Private destinations (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) stay on the main table, so existing tunnels keep their routes.
 - Every object is tagged `comment="wgdash <iface>"`. The script first removes its own earlier objects, so it is safe to re-run, and an **undo script** removes everything it added.
-- **Test mode** (the default): the public IPv4 and IPv6 reach your network, and replies to connections that came in through the VPS go back through it (connection marks, excluded from FastTrack). The LAN's IPv4 internet stays on your ISP.
-- **Full mode**: the LAN subnets' internet leaves through the VPS, using wgdash's own routing table and firewall rules for the tunnel.
-- **Site mode**: for a router that only bridges its LAN to the other sites (scenario 2). Only the VPN networks go through the tunnel, and the router's internet connection, NAT and firewall stay as they are. It is the default for peers without a public address.
-- **Regular WAN mode**: the tunnel becomes the router's internet uplink. The interface joins your WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and wgdash adds none of its own. Two `/1` routes send all internet traffic through the tunnel without changing your ISP default route. You can list several ISP uplinks (a PPPoE interface, a gateway address); the tunnel moves to the next when one fails. Port forwards must not match the ISP's public address any more: the script creates an address list (`wgdash-wg-vps-public`, holding the tunnel address and the VPS public IPv4) to use as `dst-address-list` in your dst-nat rules, which covers visitors from the internet and LAN clients alike. An option keeps connections that still arrive on the ISP's own address working, by sending their replies back out that uplink.
-- Firewall: new connections arriving through the VPS are dropped, except port forwards (`dst-nat … in-interface=wg-vps`), an optional DMZ host, and VPN peers. Inbound IPv6 to the LAN is opt-in.
+- **Test mode** is the default. The public IPv4 and IPv6 reach your network, and replies to connections that came in through the VPS go back through it (connection marks, excluded from FastTrack). The LAN's IPv4 internet stays on your ISP.
+- **Full mode** sends the LAN subnets' internet traffic through the VPS, using wgdash's own routing table and firewall rules for the tunnel.
+- **Site mode** is for a router that only bridges its LAN to the other sites (scenario 2). Only the VPN networks go through the tunnel; the router's internet connection, NAT and firewall stay as they are. It is the default for peers without a public address.
+- **Regular WAN mode** makes the tunnel the router's internet uplink. The interface joins your WAN interface list, so your existing firewall, NAT and port-forward rules apply to it, and wgdash adds none of its own. Two `/1` routes send all internet traffic through the tunnel without changing your ISP default route. You can list several ISP uplinks (a PPPoE interface, a gateway address), and the tunnel moves to the next one when one fails. Port forwards must stop matching the ISP's public address. The script creates an address list (`wgdash-wg-vps-public`, holding the tunnel address and the VPS public IPv4) to use as `dst-address-list` in your dst-nat rules, which covers visitors from the internet and LAN clients alike. An option keeps connections that still arrive on the ISP's own address working by sending their replies back out that uplink.
+- The firewall drops new connections arriving through the VPS, except port forwards (`dst-nat … in-interface=wg-vps`), an optional DMZ host and VPN peers. Inbound IPv6 to the LAN is opt-in.
 
 Export the router's configuration first (`/export file=before-wgdash`) and start in test mode.
 
@@ -132,13 +132,13 @@ Export the router's configuration first (`/export file=before-wgdash`) and start
 
 ### 2. Bridge two or more LANs without internet
 
-A network with egress *none*. Each site advertises its LAN subnet in **routed** mode (no NAT, real addresses on both sides), and the other sites get those subnets in their split-tunnel AllowedIPs. Nothing in the network can reach the internet. On a MikroTik, use the **Site** mode of the MikroTik tab; on Linux, the generated config already contains the forwarding rules.
+Use a network with egress *none*. Each site advertises its LAN subnet in **routed** mode (no NAT, real addresses on both sides), and the other sites get those subnets in their split-tunnel AllowedIPs. Nothing in the network can reach the internet. On a MikroTik, use the **Site** mode of the MikroTik tab. On Linux, the generated config already contains the forwarding rules.
 
 ### 3. Both at once
 
-One VPS-NAT network holding the home router (static IP and IPv6) and sites with **internet off**. Internet is a per-peer setting: those peers may only reach VPN destinations (networks, site LANs, public prefixes), enforced in nftables. Alternatively, keep a separate bridge network and link it under **Routing**.
+Put the home router (static IP and IPv6) and the sites in one VPS-NAT network, and switch **internet off** for the sites. Internet access is a per-peer setting: those peers can only reach VPN destinations (networks, site LANs, public prefixes), and nftables enforces it. You can also keep a separate bridge network and link it under **Routing**.
 
-The **Routing → Access matrix** shows who can open connections to whom, how each peer reaches the internet, and what is reachable from the internet. It is computed from the same rules wgdash applies.
+**Routing → Access matrix** shows who can open connections to whom, how each peer reaches the internet, and what is reachable from the internet. It is computed from the same rules wgdash applies.
 
 ## Routing recipes
 
@@ -153,13 +153,13 @@ The **Routing → Access matrix** shows who can open connections to whom, how ea
 
 ## Dashboard access and security
 
-Everything in this section is on the **Security** tab.
+Everything in this section lives on the **Security** tab.
 
 ![Security tab](docs/security.png)
 
 ### Where the dashboard is reachable
 
-The loopback address (`127.0.0.1:8080`) is always served, over plain HTTP, for SSH tunnels and reverse proxies. You can add to that without a restart:
+The dashboard always listens on the loopback address (`127.0.0.1:8080`) over plain HTTP, for SSH tunnels and reverse proxies. You can add more places without a restart:
 
 | Setting | The dashboard also listens on |
 |---|---|
@@ -167,21 +167,21 @@ The loopback address (`127.0.0.1:8080`) is always served, over plain HTTP, for S
 | **VPN peers** | Each network's server address, for example `http://10.8.0.1:8080`. A firewall rule makes that port answer only through the tunnels. |
 | **Internet** | Port 443 on every address of the VPS. Requires built-in HTTPS. |
 
-Behind your own HTTPS reverse proxy (Caddy, nginx) in front of `127.0.0.1:8080`, set `WGDASH_SECURE_COOKIE=1` and `WGDASH_TRUSTED_PROXIES=127.0.0.1` in `/etc/default/wgdash`.
+If you put your own HTTPS reverse proxy (Caddy, nginx) in front of `127.0.0.1:8080`, set `WGDASH_SECURE_COOKIE=1` and `WGDASH_TRUSTED_PROXIES=127.0.0.1` in `/etc/default/wgdash`.
 
 ### Sign-in protection
 
-- **Two-factor codes** (TOTP). Scan the QR code with an authenticator app. The password then also needs a 6-digit code. You get eight one-time recovery codes.
-- **Passkeys.** Sign in with a fingerprint, face or security key instead of the password. With a passkey registered you can turn password sign-in off entirely.
+- **Two-factor codes** (TOTP). Scan the QR code with an authenticator app, and from then on the password also needs a 6-digit code. You get eight one-time recovery codes.
+- **Passkeys.** Sign in with a fingerprint, face or security key instead of the password. Once a passkey is registered you can turn password sign-in off entirely.
   - Browsers only allow passkeys over HTTPS or on `http://localhost`. The SSH tunnel counts as `localhost`.
   - A passkey works only on the hostname it was created on.
-- **Allowed networks.** A list of networks that may reach the dashboard at all, for example your VPN subnets. Everything else is refused before the sign-in page. Loopback always gets through, so the SSH tunnel remains a way in, and a list that excludes your own address is rejected.
-- **Sign-in activity** and **Sign out everywhere else**.
-- Adding or removing a passkey, turning two-factor off, and turning password sign-in off all ask for the password again.
+- **Allowed networks.** Only the networks on this list, for example your VPN subnets, can reach the dashboard at all. Everything else is refused before the sign-in page. Loopback always gets through, so the SSH tunnel stays a way in, and a list that excludes your own address is rejected.
+- A **sign-in activity** log and a **Sign out everywhere else** button.
+- Adding or removing a passkey, turning two-factor off and turning password sign-in off all ask for the password again.
 
 ### Built-in HTTPS
 
-Set `WGDASH_TLS` in `/etc/default/wgdash`, or pass `--https auto|self` to the installer, then `sudo systemctl restart wgdash`.
+Set `WGDASH_TLS` in `/etc/default/wgdash`, or pass `--https auto|self` to the installer, then run `sudo systemctl restart wgdash`.
 
 | `WGDASH_TLS` | What you get |
 |---|---|
@@ -190,15 +190,15 @@ Set `WGDASH_TLS` in `/etc/default/wgdash`, or pass `--https auto|self` to the in
 
 ## Protecting the VPS
 
-The **Host** tab looks after the machine itself, separately from the VPN. Everything on it is off until you turn it on, and changing it asks for your password.
+The **Host** tab looks after the machine itself, separately from the VPN. Everything on it is off until you turn it on, and every change asks for your password.
 
-- **Host firewall.** Drops every new connection to the VPS except SSH (the ports `sshd` is configured for), the WireGuard ports, the dashboard where you made it reachable, ping, and the ports you list. Services that are listening but would be closed are shown before you apply. Forwarding to peers, including a forwarded public IPv4, is not affected. The rule lives in wgdash's own nftables table, so it works next to ufw, firewalld or Docker; a port has to be open in both to be reachable.
+- **Host firewall.** Drops every new connection to the VPS except SSH (the ports `sshd` is configured for), the WireGuard ports, the dashboard where you made it reachable, ping, and the ports you list. Before you apply it, it shows which listening services it would close. Forwarding to peers, including a forwarded public IPv4, is not affected. The rules live in wgdash's own nftables table, so they work alongside ufw, firewalld or Docker; a port has to be open in both to be reachable.
 - **Slow down SSH guessing.** An address that opens more than 10 new SSH connections a minute is dropped until it backs off.
-- **VPN peers may reach every service.** Off by default: peers see the same open ports as the internet.
-- **Kernel network hardening.** Ignores ICMP redirects and source-routed packets, stops sending redirects, turns on SYN cookies.
-- **Audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart, the service sandbox and the dashboard's own sign-in. wgdash never edits `sshd_config` or installs packages: those findings come with a command to run yourself.
+- **VPN peers may reach every service.** Off by default, so peers see the same open ports as the internet.
+- **Kernel network hardening.** Ignores ICMP redirects and source-routed packets, stops sending redirects and turns on SYN cookies.
+- **Audit.** Checks SSH password and root sign-in, brute-force protection, automatic security updates, a pending restart, the service sandbox and the dashboard's own sign-in. wgdash never edits `sshd_config` or installs packages, so those findings come with a command for you to run.
 
-The dashboard refuses a firewall that would close the port you are using for it. If something else gets cut off, run this on the VPS console:
+The dashboard refuses a firewall that would close the port you are using to reach it. If something else gets cut off, run this on the VPS console:
 
 ```bash
 sudo wgdash firewall off
@@ -206,26 +206,26 @@ sudo wgdash firewall off
 
 ## Updating and uninstalling
 
-The dashboard asks GitHub for new releases twice a day. When one exists it shows a notice with the release notes, and a small marker stays in the header until you update. **Settings → Software** has the details, the notes for the running version and a *Check now* button. Nothing is installed automatically, and after an update the dashboard tells you what changed. All notes are in [CHANGELOG.md](CHANGELOG.md).
+The dashboard checks GitHub for new releases twice a day. When it finds one, it shows a notice with the release notes, and a small marker stays in the header until you update. **Settings → Software** has the details, the notes for the running version and a *Check now* button. Nothing is installed automatically. After an update the dashboard tells you what changed. All notes are in [CHANGELOG.md](CHANGELOG.md).
 
-To update, on the VPS:
+To update, run on the VPS:
 
 ```bash
 sudo wgdash update          # download, verify the checksum, replace the binary, restart the service
 wgdash update -check        # only report; exits 10 when an update is available
 ```
 
-Peers stay connected through an update: the WireGuard interfaces live in the kernel and are re-synced, not recreated. State, keys, the password and `/etc/default/wgdash` are untouched.
+Peers stay connected through an update, because the WireGuard interfaces live in the kernel and are re-synced rather than recreated. State, keys, the password and `/etc/default/wgdash` are left as they are.
 
-Re-running the installer also updates, and additionally refreshes the systemd unit and sysctl settings. Use that when the release notes mention changes to them.
+Re-running the installer also updates, and it refreshes the systemd unit and sysctl settings as well. Use it when the release notes mention changes to them.
 
-Set `WGDASH_UPDATE_CHECK=0` in `/etc/default/wgdash` to turn the check off. The dashboard then makes no outbound requests, unless `WGDASH_TLS=auto` is fetching certificates.
+To turn the check off, set `WGDASH_UPDATE_CHECK=0` in `/etc/default/wgdash`. The dashboard then makes no outbound requests, except when `WGDASH_TLS=auto` fetches certificates.
 
 ### Backup and restore
 
-**Settings → Backup and restore** downloads one file with every network, peer and key plus the server settings, optionally encrypted with a passphrase, and restores such a file. Restoring replaces the networks and peers on the server; it asks for the admin password and for confirmation first.
+**Settings → Backup and restore** downloads a single file with every network, peer and key plus the server settings, optionally encrypted with a passphrase, and restores from such a file. A restore replaces the networks and peers on the server, and asks for the admin password and a confirmation first.
 
-Sign-in settings (password, two-factor codes, passkeys, allowed networks) are never part of a backup, so restoring one on a new server keeps that server's own login.
+Sign-in settings (password, two-factor codes, passkeys, allowed networks) are never included in a backup, so restoring one on a new server keeps that server's own login.
 
 From the shell:
 
@@ -234,9 +234,9 @@ sudo wgdash backup > wgdash-backup.json     # set WGDASH_BACKUP_PASSPHRASE to en
 sudo wgdash restore wgdash-backup.json && sudo systemctl reload wgdash
 ```
 
-An unencrypted backup contains every private key in readable form: store it like a password.
+An unencrypted backup contains every private key in readable form. Store it like a password.
 
-To uninstall, run the installer with `--uninstall`. It stops the service and removes the interfaces, routes, rules and firewall table wgdash created, plus its binary and unit. State and keys in `/var/lib/wgdash` are kept unless you add `--purge`.
+To uninstall, run the installer with `--uninstall`. It stops the service and removes the interfaces, routes, rules and firewall table wgdash created, along with its binary and unit. State and keys in `/var/lib/wgdash` are kept unless you add `--purge`.
 
 ## Reference
 
@@ -289,34 +289,34 @@ Set these in `/etc/default/wgdash` and restart the service.
 
 ## Troubleshooting
 
-**"wg0: cannot create the interface … not managed by wgdash".** An interface with that name existed before wgdash and was left untouched. Either stop the old tunnel (`sudo systemctl disable --now wg-quick@wg0`, then click the re-apply button in the dashboard), or keep it and give the wgdash network a different interface name, port and subnet under **Networks**. New installs avoid this automatically.
+**"wg0: cannot create the interface … not managed by wgdash".** An interface with that name existed before wgdash, and wgdash left it alone. Either stop the old tunnel (`sudo systemctl disable --now wg-quick@wg0`, then click the re-apply button in the dashboard), or keep it and give the wgdash network a different interface name, port and subnet under **Networks**. New installs avoid this automatically.
 
-**Peers connect but nothing is forwarded.** If the host runs another firewall with a `drop` policy on forwarding (ufw, firewalld, Docker), it must also allow the traffic; an accept in wgdash's chain can't override a drop in another chain. For ufw: `ufw route allow in on wg0` and `ufw allow 51820/udp`.
+**Peers connect but nothing is forwarded.** If the host runs another firewall with a `drop` policy on forwarding (ufw, firewalld, Docker), that firewall must allow the traffic too. An accept in wgdash's chain can't override a drop in another chain. For ufw: `ufw route allow in on wg0` and `ufw allow 51820/udp`.
 
-**Peers never connect.** Check that the network's UDP port is open in your provider's firewall, and that the endpoint under **Settings** is the address clients can actually reach.
+**Peers never connect.** Check that the network's UDP port is open in your provider's firewall, and that the endpoint under **Settings** is an address clients can actually reach.
 
 **Locked out of the dashboard.** On the VPS:
 
 - `sudo wgdash set-password` sets a new admin password.
-- `sudo wgdash reset-login` removes two-factor codes, passkeys and the allowed-networks list, turns password sign-in back on, and signs everyone out. The password is kept.
+- `sudo wgdash reset-login` removes two-factor codes, passkeys and the allowed-networks list, turns password sign-in back on and signs everyone out. The password is kept.
 
 **Something else.** `journalctl -u wgdash -n 50` shows what the service did, and **Routing → Applied plan** shows exactly what it runs on the host.
 
 ## How it works on the host
 
 - Interfaces are created with `ip link add … type wireguard`, configured with `wg syncconf` so existing sessions stay up, and tagged with the alias `wgdash-managed`. wgdash never touches an interface without that alias.
-- Site subnets get routes in `main` tagged `proto 177`, so wgdash can flush its own routes and never touch yours.
-- Exit-peer egress uses policy routing: table `51800+N` holds a default route via the network's interface, and `ip rule`s at priorities `20000–20999` send that subnet's traffic there. A `suppress_prefixlength 0` rule keeps specific routes (other VPN networks, site LANs) working. **It fails closed**: if the exit peer is down, that traffic is dropped and does not leak out of the VPS.
-- Public IPv4 passthrough uses a `prerouting` DNAT, with `return` rules for kept ports, and a per-peer `snat` placed before the network masquerade. Routed public prefixes are never masqueraded.
-- Forwarding policy, NAT and MSS clamping live in a single nftables table `inet wgdash`, which is replaced atomically on each apply.
-- The host firewall is an `input` chain with `policy drop` in the same table. SSH is always accepted in it, so a wrong port list cannot lock you out of the shell.
-- State is in `/var/lib/wgdash/state.json` (mode 0600; it holds private keys). Every change is validated as a whole state before it is written atomically. The service re-applies it on start, so it survives reboots.
+- Site subnets get routes in `main` tagged `proto 177`, so wgdash can flush its own routes without touching yours.
+- Exit-peer egress uses policy routing. Table `51800+N` holds a default route via the network's interface, and `ip rule`s at priorities `20000–20999` send that subnet's traffic there. A `suppress_prefixlength 0` rule keeps more specific routes (other VPN networks, site LANs) working. **It fails closed**: if the exit peer is down, that traffic is dropped rather than leaking out of the VPS.
+- Public IPv4 passthrough uses a `prerouting` DNAT with `return` rules for kept ports, and a per-peer `snat` placed before the network masquerade. Routed public prefixes are never masqueraded.
+- Forwarding policy, NAT and MSS clamping live in a single nftables table, `inet wgdash`, which is replaced atomically on each apply.
+- The host firewall is an `input` chain with `policy drop` in the same table. It always accepts SSH, so a wrong port list cannot lock you out of the shell.
+- State lives in `/var/lib/wgdash/state.json` (mode 0600, because it holds private keys). Every change is validated against the whole state before it is written atomically. The service re-applies the state on start, so it survives reboots.
 
 ## Security notes
 
 - Generated client private keys are stored on the server so they can be shown as QR codes. For sensitive devices, paste the device's own **public key** when you create the peer; the private key then never touches the VPS.
-- Sessions are HMAC-signed, HttpOnly, SameSite=Strict cookies. Changes need a custom header (CSRF protection), sign-in attempts are rate-limited per client address, and a strict Content Security Policy is set. Changing the password signs out every session.
-- Two-factor secrets, recovery-code hashes and passkey public keys live in the state file and are never sent to the browser. Passkey sign-in requires user verification (PIN or biometric) and is bound to the dashboard's origin. The passkey verification is implemented in this repository ([internal/auth/webauthn.go](internal/auth/webauthn.go)), not by a third-party library.
+- Sessions use HMAC-signed, HttpOnly, SameSite=Strict cookies. Changes need a custom header (CSRF protection), sign-in attempts are rate-limited per client address, and a strict Content Security Policy is set. Changing the password signs out every session.
+- Two-factor secrets, recovery-code hashes and passkey public keys live in the state file and are never sent to the browser. Passkey sign-in requires user verification (PIN or biometric) and is bound to the dashboard's origin. Passkey verification is implemented in this repository ([internal/auth/webauthn.go](internal/auth/webauthn.go)) rather than by a third-party library.
 - The systemd unit runs with a restricted capability set and a read-only system. That is why updates are installed by a command you run, not by the dashboard.
 
 ## Development
@@ -324,13 +324,17 @@ Set these in `/etc/default/wgdash` and restart the service.
 ```bash
 make dev    # Go backend in dry-run on :8080 + Vite on http://localhost:5173 (hot reload, /api proxied)
 make test   # go vet, go test (includes an `nft -c` syntax check if nft is installed), tsc
+make lint   # gofmt, go vet, Prettier, tsc – the formatting and static checks CI enforces
+make hooks  # run those checks on every commit (once per clone)
 make build  # bin/wgdash with the dashboard embedded
 make dist   # release assets: tarballs for amd64 and arm64, SHA256SUMS, install.sh
 ```
 
-For `make dev`, set a password first: `WGDASH_DRY_RUN=1 WGDASH_STATE=./dev-state.json go run ./cmd/wgdash set-password`. Dry-run mode never touches the host; **Routing → Applied plan** shows exactly what would run.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the checks, the pre-commit hook and the code conventions.
 
-**Stack.** The backend is Go 1.26 with the standard library (`net/http` routing) plus `golang.org/x/crypto` (Curve25519 keys, scrypt, the Let's Encrypt client) and `golang.org/x/term`. On the host it drives `ip`, `wg` and `nft`. The frontend is React 19, TypeScript, Vite, Tailwind CSS v4, [shadcn/ui](https://ui.shadcn.com) (new-york style, Radix primitives), TanStack Query and lucide icons, embedded with `go:embed`.
+Before `make dev`, set a password: `WGDASH_DRY_RUN=1 WGDASH_STATE=./dev-state.json go run ./cmd/wgdash set-password`. Dry-run mode never touches the host, and **Routing → Applied plan** shows exactly what would run.
+
+The backend is Go 1.26 with the standard library (`net/http` routing) plus `golang.org/x/crypto` (Curve25519 keys, scrypt, the Let's Encrypt client) and `golang.org/x/term`. On the host it drives `ip`, `wg` and `nft`. The frontend is React 19, TypeScript, Vite, Tailwind CSS v4, [shadcn/ui](https://ui.shadcn.com) (new-york style, Radix primitives), TanStack Query and lucide icons, embedded with `go:embed`.
 
 ```
 cmd/wgdash/          CLI entry point, listeners and certificates
@@ -344,9 +348,9 @@ web/                 React + shadcn/ui dashboard (src/components/ui are shadcn c
 deploy/              install.sh, systemd unit
 ```
 
-To add more shadcn components: `cd web && npx shadcn@latest add <component>`. `components.json` is already set up.
+To add more shadcn components, run `cd web && npx shadcn@latest add <component>`. `components.json` is already set up.
 
-Releases are built by CI when a `v*` tag is pushed. The release notes are that version's section of [CHANGELOG.md](CHANGELOG.md), which is also compiled into the binary, so add the section before tagging.
+CI builds a release when a `v*` tag is pushed. The release notes are that version's section of [CHANGELOG.md](CHANGELOG.md), which is also compiled into the binary, so add the section before tagging.
 
 ## License
 

@@ -1,0 +1,90 @@
+#!/bin/sh
+# Quick quality gate on what is about to be committed. Only the checks that match the staged
+# files run, so a docs-only commit is instant and a Go change never waits on the frontend.
+#
+# Install once per clone:   make hooks
+# Skip in an emergency:     git commit --no-verify   (CI runs the same checks anyway)
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+failed=0
+step() { printf '\033[1m› %s\033[0m\n' "$1"; }
+fail() {
+	printf '\033[31m✗ %s\033[0m\n' "$1"
+	failed=1
+}
+has() { printf '%s\n' "$staged" | grep -Eq "$1"; }
+# the staged version of a file, which is what gets committed (it may differ from the working copy)
+staged_blob() { git show ":$1"; }
+matching() { printf '%s\n' "$staged" | grep -E "$1"; }
+
+# --- secrets and build output -------------------------------------------------------------
+# State files hold every WireGuard private key; built assets are produced by CI.
+step "no secrets or build output"
+bad=$(matching '(^|/)(dev-state|state)\.json$|(^|/)\.env(\.|$)|\.(pem|key)$|^(bin|dist)/|^web/dist/[^.]' || true)
+if [ -n "$bad" ]; then
+	fail "these should not be committed:"
+	printf '    %s\n' $bad
+fi
+
+# --- Go -----------------------------------------------------------------------------------
+if has '\.go$|^go\.(mod|sum)$'; then
+	step "gofmt"
+	for f in $(matching '\.go$'); do
+		[ -n "$(staged_blob "$f" | gofmt -l 2>&1)" ] && fail "not gofmt-formatted: $f (run: make format)"
+	done
+	step "go vet"
+	go vet ./... || fail "go vet"
+	step "go test"
+	go test ./... >/dev/null || {
+		go test ./... | tail -n 30
+		fail "go test"
+	}
+fi
+
+# --- frontend -----------------------------------------------------------------------------
+if has '^web/'; then
+	bin=web/node_modules/.bin
+	if [ ! -x "$bin/prettier" ] || [ ! -x "$bin/tsc" ]; then
+		fail "web/node_modules is missing – run: make web/node_modules"
+	else
+		files=$(matching '^web/src/.*\.(ts|tsx|css|json)$')
+		if [ -n "$files" ]; then
+			step "prettier"
+			for f in $files; do
+				staged_blob "$f" | (cd web && ./node_modules/.bin/prettier --check --log-level silent --stdin-filepath "${f#web/}") ||
+					fail "not prettier-formatted: $f (run: make format)"
+			done
+		fi
+		step "typecheck" # of the working tree: tsc needs the whole project
+		(cd web && ./node_modules/.bin/tsc -b) || fail "typecheck"
+	fi
+fi
+
+# --- shell scripts ------------------------------------------------------------------------
+if has '\.sh$|^\.githooks/'; then
+	step "shell syntax"
+	for f in $(matching '\.sh$|^\.githooks/'); do
+		sh -n "$f" || fail "syntax error in $f"
+		if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$f" || fail "shellcheck: $f"; fi
+	done
+fi
+
+# --- release notes ------------------------------------------------------------------------
+# The dashboard and the GitHub release both read CHANGELOG.md; a broken heading hides a version.
+if has '^CHANGELOG\.md$'; then
+	step "changelog headings"
+	staged_blob CHANGELOG.md | grep -En '^## ' | grep -Ev '^[0-9]+:## v[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null &&
+		fail "CHANGELOG.md: every '## ' heading must be a version like '## v1.2.3'"
+fi
+
+if [ "$failed" -ne 0 ]; then
+	printf '\n\033[31mCommit stopped.\033[0m Fix the above, or bypass once with: git commit --no-verify\n'
+	exit 1
+fi
+printf '\033[32m✓ all checks passed\033[0m\n'

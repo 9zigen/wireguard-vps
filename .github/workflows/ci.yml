@@ -19,6 +19,7 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
       - run: sudo apt-get install -y nftables
       - run: make web
+      - run: make lint
       - run: make test
       - run: bash -n deploy/install.sh
       - run: make dist
