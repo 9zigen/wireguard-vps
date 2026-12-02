@@ -50,7 +50,7 @@ func RPID(host string) (string, error) {
 	}
 	h = strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
 	if h == "" || net.ParseIP(h) != nil {
-		return "", errors.New("passkeys need a hostname: open the dashboard by name (or through localhost), not by IP address")
+		return "", errors.New("Passkeys need a hostname. Open the dashboard by name, or through http://localhost with an SSH tunnel, not by IP address.")
 	}
 	return h, nil
 }

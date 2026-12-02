@@ -8,6 +8,13 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 ![Peers](docs/peers.png)
 
+<details>
+<summary>Dark theme</summary>
+
+![Peers, dark theme](docs/peers-dark.png)
+
+</details>
+
 **Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) · [Scenarios](#scenarios) · [Routing recipes](#routing-recipes) · [Dashboard access and security](#dashboard-access-and-security) · [Updating and uninstalling](#updating-and-uninstalling) · [Reference](#reference) · [Troubleshooting](#troubleshooting) · [How it works on the host](#how-it-works-on-the-host) · [Security notes](#security-notes) · [Development](#development)
 
 ## What it does
@@ -25,7 +32,7 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 | | |
 |---|---|
-| ![Access matrix and applied plan](docs/routing.png) | ![Add peer](docs/add-peer.png) |
+| ![Access matrix and applied plan](docs/routing.png) | ![Peer form](docs/add-peer.png) |
 
 ## Quick start
 
@@ -145,6 +152,8 @@ The **Routing → Access matrix** shows who can open connections to whom, how ea
 ## Dashboard access and security
 
 Everything in this section is on the **Security** tab.
+
+![Security tab](docs/security.png)
 
 ### Where the dashboard is reachable
 
