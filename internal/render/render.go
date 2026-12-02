@@ -198,7 +198,7 @@ func ClientConf(st *store.State, p *store.Peer, env Env) string {
 	if endpoint == "" {
 		endpoint = "<VPS_PUBLIC_IP>"
 	}
-	if strings.Contains(endpoint, ":") && !strings.HasPrefix(endpoint, "[") {
+	if a, err := netip.ParseAddr(endpoint); err == nil && a.Is6() {
 		endpoint = "[" + endpoint + "]"
 	}
 	addrs := []string{p.Address + "/32"}

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -228,9 +229,68 @@ func ServerAddr(cidr string) netip.Addr {
 // --------------------------------------------------------------------------- store
 
 type Store struct {
-	path string
-	mu   sync.RWMutex
-	st   *State
+	path  string
+	mu    sync.Mutex
+	st    *State
+	stamp fileStamp // state file as we last read or wrote it
+}
+
+// fileStamp identifies a version of the state file, to notice writes by another process
+// (e.g. `wgdash set-password` while the server is running).
+type fileStamp struct {
+	mod  int64
+	size int64
+}
+
+func (s *Store) stat() fileStamp {
+	fi, err := os.Stat(s.path)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{fi.ModTime().UnixNano(), fi.Size()}
+}
+
+// refresh reloads the state if the file changed behind our back. Caller holds s.mu.
+func (s *Store) refresh() {
+	now := s.stat()
+	if now == s.stamp || now == (fileStamp{}) {
+		return
+	}
+	st, err := load(s.path)
+	if err != nil {
+		return // keep what we have; the next call tries again
+	}
+	s.st, s.stamp = st, now
+}
+
+func load(path string) (*State, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &State{}
+	if err := json.Unmarshal(b, st); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if st.Links == nil {
+		st.Links = [][2]string{}
+	}
+	if st.Peers == nil {
+		st.Peers = []Peer{}
+	}
+	for i := range st.Peers {
+		p := &st.Peers[i]
+		if p.ClientAllowedIPs == nil {
+			p.ClientAllowedIPs = []string{}
+		}
+		if p.RoutedSubnets == nil {
+			p.RoutedSubnets = []string{}
+		}
+		if p.PublicPrefixes == nil {
+			p.PublicPrefixes = []string{}
+		}
+	}
+	return st, nil
 }
 
 func DefaultState() *State {
@@ -253,7 +313,8 @@ func DefaultState() *State {
 
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
-	b, err := os.ReadFile(path)
+	stamp := s.stat()
+	st, err := load(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		s.st = DefaultState()
@@ -263,28 +324,7 @@ func Open(path string) (*Store, error) {
 	case err != nil:
 		return nil, err
 	default:
-		s.st = &State{}
-		if err := json.Unmarshal(b, s.st); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
-		}
-		if s.st.Links == nil {
-			s.st.Links = [][2]string{}
-		}
-		if s.st.Peers == nil {
-			s.st.Peers = []Peer{}
-		}
-		for i := range s.st.Peers {
-			p := &s.st.Peers[i]
-			if p.ClientAllowedIPs == nil {
-				p.ClientAllowedIPs = []string{}
-			}
-			if p.RoutedSubnets == nil {
-				p.RoutedSubnets = []string{}
-			}
-			if p.PublicPrefixes == nil {
-				p.PublicPrefixes = []string{}
-			}
-		}
+		s.st, s.stamp = st, stamp
 	}
 	return s, nil
 }
@@ -301,13 +341,18 @@ func (s *Store) write(st *State) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.stamp = s.stat()
+	return nil
 }
 
 // Snapshot returns a deep copy of the current state.
 func (s *Store) Snapshot() *State {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
 	return s.st.Clone()
 }
 
@@ -322,6 +367,7 @@ func (st *State) Clone() *State {
 func (s *Store) mutate(fn func(st *State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refresh()
 	c := s.st.Clone()
 	if err := fn(c); err != nil {
 		return err
@@ -356,8 +402,50 @@ func (st *State) Peer(id string) *Peer {
 
 // ------------------------------------------------------------------------ validate
 
+var hostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$`)
+
+// checkText rejects control characters (newlines above all): names and notes end up in
+// generated configs and scripts.
+func checkText(s, field string, max int) error {
+	if len(s) > max {
+		return verr("%s too long", field)
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return verr("%s must not contain line breaks or control characters", field)
+		}
+	}
+	return nil
+}
+
+func isHost(s string) bool {
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	return len(s) <= 253 && hostRE.MatchString(s)
+}
+
+// checkDNS accepts a comma separated list of addresses and search domains (wg-quick's DNS=).
+func checkDNS(s, field string) error {
+	if s == "" {
+		return nil
+	}
+	for _, it := range strings.Split(s, ",") {
+		if !isHost(strings.TrimSpace(it)) {
+			return verr("%s: %q is not an IP address or domain", field, strings.TrimSpace(it))
+		}
+	}
+	return nil
+}
+
 // Validate checks every invariant of a state. It is run on each candidate state.
 func Validate(st *State) error {
+	if e := st.Settings.Endpoint; e != "" && !isHost(e) {
+		return verr("endpoint must be a hostname or IP address without a port")
+	}
+	if err := checkDNS(st.Settings.DefaultDNS, "default DNS"); err != nil {
+		return err
+	}
 	ifaces, ports := map[string]string{}, map[int]string{}
 	var nets []struct {
 		name string
@@ -367,6 +455,12 @@ func Validate(st *State) error {
 		n := &st.Networks[i]
 		if strings.TrimSpace(n.Name) == "" {
 			return verr("network name is required")
+		}
+		if err := checkText(n.Name, "network name", 64); err != nil {
+			return err
+		}
+		if err := checkDNS(n.DNS, "network DNS"); err != nil {
+			return err
 		}
 		if !ifaceRE.MatchString(n.Iface) {
 			return verr("interface %q: 1-15 chars, letters/digits/_/-", n.Iface)
@@ -398,6 +492,10 @@ func Validate(st *State) error {
 			}
 			if v6.Bits() > 126 {
 				return verr("IPv6 subnet must be /126 or larger")
+			}
+			// peers get the same host number in both families
+			if 128-v6.Bits() < 32-v4.Bits() {
+				return verr("IPv6 subnet %s is too small for %s – use at least a /%d", v6, v4, 96+v4.Bits())
 			}
 			n.CIDR6 = v6.String()
 			prefixes = append(prefixes, v6)
@@ -457,6 +555,15 @@ func Validate(st *State) error {
 		if strings.TrimSpace(p.Name) == "" {
 			return verr("peer name is required")
 		}
+		if err := checkText(p.Name, "peer name", 64); err != nil {
+			return err
+		}
+		if err := checkText(p.Notes, "notes", 500); err != nil {
+			return err
+		}
+		if err := checkDNS(p.DNS, "peer DNS"); err != nil {
+			return err
+		}
 		n := st.Network(p.NetworkID)
 		if n == nil {
 			return verr("peer %q: network not found", p.Name)
@@ -494,6 +601,12 @@ func Validate(st *State) error {
 			return verr("address %s already used by peer %q", p.Address, o)
 		}
 		addrs[p.Address] = p.Name
+		if p.Address6 != "" {
+			a6, err := netip.ParseAddr(p.Address6)
+			if err != nil || n.CIDR6 == "" || !netip.MustParsePrefix(n.CIDR6).Contains(a6) {
+				return verr("peer %q: IPv6 address %q is not in the network's IPv6 subnet", p.Name, p.Address6)
+			}
+		}
 		for _, s := range p.RoutedSubnets {
 			sp, err := ParsePrefix(s, 0, "routed subnet")
 			if err != nil {
@@ -673,7 +786,24 @@ func (s *Store) UpdateNetwork(id string, in NetworkInput) error {
 			}
 			n.CIDR6 = v6.String()
 		}
-		if n.CIDR != oldCIDR || n.CIDR6 != oldCIDR6 {
+		if n.CIDR == oldCIDR && n.CIDR6 != oldCIDR6 {
+			// only the IPv6 subnet changed: keep every peer's IPv4 address (and host number)
+			base := netip.MustParsePrefix(n.CIDR).Addr().As4()
+			for i := range st.Peers {
+				p := &st.Peers[i]
+				if p.NetworkID != id {
+					continue
+				}
+				p.Address6 = ""
+				a, err := netip.ParseAddr(p.Address)
+				if n.CIDR6 == "" || err != nil || !a.Is4() {
+					continue
+				}
+				a4 := a.As4()
+				off := binary.BigEndian.Uint32(a4[:]) - binary.BigEndian.Uint32(base[:])
+				p.Address6 = AddrAdd(netip.MustParsePrefix(n.CIDR6).Addr(), uint64(off)).String()
+			}
+		} else if n.CIDR != oldCIDR {
 			// renumber peers
 			for i := range st.Peers {
 				if st.Peers[i].NetworkID == id {
@@ -934,7 +1064,8 @@ type SettingsInput struct {
 func (s *Store) UpdateSettings(in SettingsInput) error {
 	return s.mutate(func(st *State) error {
 		if in.Endpoint != nil {
-			st.Settings.Endpoint = strings.TrimSpace(*in.Endpoint)
+			// accept a bracketed IPv6 literal; the port always comes from the network
+			st.Settings.Endpoint = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*in.Endpoint), "["), "]")
 		}
 		if in.WANIface != nil {
 			v := strings.TrimSpace(*in.WANIface)

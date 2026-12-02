@@ -39,6 +39,9 @@ type Server struct {
 	mu        sync.Mutex
 	lastApply ApplyResult
 	fails     map[string][]time.Time
+
+	applyMu sync.Mutex    // serialises snapshot+apply, so the newest state is applied last
+	verify  chan struct{} // bounds concurrent password hashing (scrypt needs ~32 MB each)
 }
 
 type ApplyResult struct {
@@ -48,11 +51,14 @@ type ApplyResult struct {
 
 func New(st *store.Store, sys *system.System, static fs.FS, secure bool) *Server {
 	return &Server{Store: st, Sys: sys, Static: static, SecureCookie: secure,
-		fails: map[string][]time.Time{}, lastApply: ApplyResult{Errors: []string{}}}
+		fails: map[string][]time.Time{}, lastApply: ApplyResult{Errors: []string{}},
+		verify: make(chan struct{}, 2)}
 }
 
 // ApplyNow pushes the current state to the host.
 func (s *Server) ApplyNow() []string {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
 	errs := s.Sys.Apply(s.Store.Snapshot())
 	s.mu.Lock()
 	s.lastApply = ApplyResult{Errors: errs, At: time.Now().Unix()}
@@ -175,16 +181,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			recent = append(recent, t)
 		}
 	}
+	limited := len(recent) >= 10
+	if !limited {
+		// count the attempt before checking it, so parallel requests cannot outrun the limit
+		recent = append(recent, time.Now())
+	}
 	s.fails[ip] = recent
 	s.mu.Unlock()
-	if len(recent) >= 10 {
+	if limited {
 		writeJSON(w, 429, map[string]string{"detail": "too many attempts, try again later"})
 		return
 	}
-	if !store.VerifyPassword(body.Password, s.Store.Snapshot().Settings.AdminHash) {
-		s.mu.Lock()
-		s.fails[ip] = append(s.fails[ip], time.Now())
-		s.mu.Unlock()
+	select {
+	case s.verify <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	ok := store.VerifyPassword(body.Password, s.Store.Snapshot().Settings.AdminHash)
+	<-s.verify
+	if !ok {
 		time.Sleep(time.Second)
 		writeJSON(w, 401, map[string]string{"detail": "wrong password"})
 		return

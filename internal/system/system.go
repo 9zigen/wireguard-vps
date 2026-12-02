@@ -296,7 +296,13 @@ func (s *System) Apply(st *store.State) []string {
 			continue
 		}
 		if !existing[n.Iface] {
-			_ = runv([]string{"ip", "link", "add", "dev", n.Iface, "type", "wireguard"})
+			// never take over an interface we did not create (e.g. an existing wg-quick tunnel)
+			if err := runv([]string{"ip", "link", "add", "dev", n.Iface, "type", "wireguard"}); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: cannot create the interface – if an interface with this name already "+
+					"exists it is not managed by wgdash and was left untouched; rename the network's interface or remove "+
+					"the existing one (%v)", n.Iface, err))
+				continue
+			}
 		}
 		for _, c := range render.IfaceCommands(n, path) {
 			add(runv(c))
@@ -313,6 +319,9 @@ func (s *System) Apply(st *store.State) []string {
 
 // Teardown removes every interface, route, rule and nft table wgdash created.
 func (s *System) Teardown() {
+	if s.DryRun {
+		return
+	}
 	for name := range s.managedIfaces() {
 		_ = runv([]string{"ip", "link", "del", "dev", name})
 	}
