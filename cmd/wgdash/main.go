@@ -6,6 +6,7 @@
 //	wgdash apply          re-apply state to the host
 //	wgdash down           remove all wgdash interfaces, routes, rules and the nft table
 //	wgdash peer-conf NAME print a peer's client config
+//	wgdash update [-check] install the latest release and restart the service
 package main
 
 import (
@@ -17,7 +18,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +32,7 @@ import (
 	"github.com/9zigen/wireguard-vps/internal/render"
 	"github.com/9zigen/wireguard-vps/internal/store"
 	"github.com/9zigen/wireguard-vps/internal/system"
+	"github.com/9zigen/wireguard-vps/internal/update"
 	"github.com/9zigen/wireguard-vps/web"
 )
 
@@ -50,9 +55,11 @@ usage:
   wgdash apply                re-apply state to the host
   wgdash down                 remove everything wgdash created on the host
   wgdash peer-conf NAME       print a peer's client config
+  wgdash update [-check]      install the latest release and restart the service
   wgdash version
 
 environment:
+  WGDASH_UPDATE_CHECK   set to 0 to stop the dashboard from checking GitHub for new releases
   WGDASH_STATE          state file (default /var/lib/wgdash/state.json)
   WGDASH_BIND           listen address (default 127.0.0.1:8080)
   WGDASH_RUN_DIR        runtime dir for wg configs (default /run/wgdash)
@@ -129,6 +136,13 @@ func main() {
 		}
 		log.Fatal("peer not found")
 
+	case "update":
+		fs := flag.NewFlagSet("update", flag.ExitOnError)
+		check := fs.Bool("check", false, "only report whether a newer release exists")
+		force := fs.Bool("force", false, "install the latest release even if this build is not older")
+		_ = fs.Parse(args)
+		selfUpdate(*check, *force)
+
 	case "version", "-v", "--version":
 		fmt.Println(version)
 
@@ -154,8 +168,62 @@ func readPassword(fromStdin bool) string {
 	return string(a)
 }
 
+// selfUpdate replaces this binary with the latest release and restarts the service.
+func selfUpdate(checkOnly, force bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	client := &http.Client{Timeout: 5 * time.Minute}
+	tag, url, err := update.Latest(ctx, client, update.DefaultAPI)
+	if err != nil {
+		log.Fatalf("cannot check for updates: %v", err)
+	}
+	newer := update.Newer(version, tag)
+	fmt.Printf("installed: %s\nlatest:    %s  (%s)\n", version, tag, url)
+	if checkOnly {
+		if newer {
+			fmt.Println("an update is available – run `wgdash update` as root")
+			os.Exit(10)
+		}
+		fmt.Println("up to date")
+		return
+	}
+	if !newer && !force {
+		fmt.Println("nothing to do (use -force to reinstall the latest release)")
+		return
+	}
+	if runtime.GOOS != "linux" {
+		log.Fatalf("releases are built for linux only (this is %s)", runtime.GOOS)
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("downloading %s …\n", tag)
+	if err := update.Install(ctx, client, update.DefaultDownload, tag, exe); err != nil {
+		log.Fatalf("update failed, nothing was changed: %v", err)
+	}
+	fmt.Printf("installed %s to %s\n", tag, exe)
+	// restart only if the service is running; state and configuration are untouched
+	if exec.Command("systemctl", "is-active", "--quiet", "wgdash").Run() == nil {
+		if out, err := exec.Command("systemctl", "restart", "wgdash").CombinedOutput(); err != nil {
+			log.Fatalf("installed, but restarting the service failed: %v\n%s", err, out)
+		}
+		fmt.Println("service restarted")
+	} else {
+		fmt.Println("the wgdash service is not running – start it with: systemctl start wgdash")
+	}
+}
+
 func serve(st *store.Store, sys *system.System, bind string) {
 	srv := api.New(st, sys, web.Dist(), os.Getenv("WGDASH_SECURE_COOKIE") == "1")
+	srv.Version = version
+	if os.Getenv("WGDASH_UPDATE_CHECK") != "0" {
+		srv.Updates = update.NewChecker(version)
+		go srv.Updates.Run(context.Background())
+	}
 	if st.Snapshot().Settings.AdminHash == "" {
 		log.Print("WARNING: no admin password set – run `wgdash set-password`")
 	}

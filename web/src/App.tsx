@@ -23,6 +23,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTheme } from "@/hooks/use-theme"
 import { api, ApiError, useApiMutation, useAppState, useStatus } from "@/lib/api"
 import { PeerDialogProvider } from "@/components/peer-dialog"
+import { UpdateBanner } from "@/components/update-notice"
 import { LoginPage } from "@/pages/login"
 import { NetworksPage } from "@/pages/networks"
 import { PeersPage } from "@/pages/peers"
@@ -179,6 +180,7 @@ export default function App() {
                 <AlertDescription>Nothing is applied to the host (WGDASH_DRY_RUN=1).</AlertDescription>
               </Alert>
             )}
+            <UpdateBanner update={s.update} />
             {!s.settings.endpoint && (
               <Alert variant="warning">
                 <TriangleAlertIcon />

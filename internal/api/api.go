@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"github.com/9zigen/wireguard-vps/internal/render"
 	"github.com/9zigen/wireguard-vps/internal/store"
 	"github.com/9zigen/wireguard-vps/internal/system"
+	"github.com/9zigen/wireguard-vps/internal/update"
 )
 
 const (
@@ -35,6 +37,8 @@ type Server struct {
 	Sys          *system.System
 	Static       fs.FS // built frontend (may be nil)
 	SecureCookie bool
+	Version      string
+	Updates      *update.Checker // nil when update checks are disabled
 
 	mu        sync.Mutex
 	lastApply ApplyResult
@@ -257,6 +261,14 @@ type StateView struct {
 	LastApply ApplyResult   `json:"last_apply"`
 	Warnings  []string      `json:"warnings"`
 	DryRun    bool          `json:"dry_run"`
+	Update    update.Info   `json:"update"`
+}
+
+func (s *Server) updateInfo() update.Info {
+	if s.Updates == nil {
+		return update.Info{Current: s.Version}
+	}
+	return s.Updates.Info()
 }
 
 func (s *Server) stateView() StateView {
@@ -264,7 +276,7 @@ func (s *Server) stateView() StateView {
 	env := s.Sys.Env(st)
 	wanAddrs := s.Sys.WANAddrs(env.WAN)
 	keepTCP, keepUDP := render.KeepPorts(st, env)
-	v := StateView{Links: st.Links, DryRun: s.Sys.DryRun, Networks: []NetworkView{}, Peers: []PeerView{},
+	v := StateView{Links: st.Links, DryRun: s.Sys.DryRun, Update: s.updateInfo(), Networks: []NetworkView{}, Peers: []PeerView{},
 		Warnings: warnings(st, env, wanAddrs),
 		Settings: SettingsView{Endpoint: st.Settings.Endpoint, WANIface: st.Settings.WANIface,
 			DefaultDNS: st.Settings.DefaultDNS, KeepPorts: st.Settings.KeepPorts, WANDetected: s.Sys.DetectWAN(),
@@ -511,6 +523,16 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.setSession(w)
 		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/update/check", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if s.Updates == nil {
+			writeJSON(w, 400, map[string]string{"detail": "update checks are disabled (WGDASH_UPDATE_CHECK=0)"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		writeJSON(w, 200, s.Updates.Check(ctx))
 	}))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

@@ -68,6 +68,17 @@ export interface AppState {
   last_apply: { errors: string[]; at: number }
   warnings: string[]
   dry_run: boolean
+  update: UpdateInfo
+}
+
+export interface UpdateInfo {
+  enabled: boolean
+  current: string
+  latest: string
+  url: string
+  available: boolean
+  checked_at: number
+  error: string
 }
 
 export interface PeerStatus {

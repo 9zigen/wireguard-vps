@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { GlobeIcon } from "lucide-react"
 
 import { Field } from "@/components/field"
+import { UpdateCard } from "@/components/update-notice"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -185,6 +186,8 @@ export function SettingsPage({ state }: { state: AppState }) {
           </CardFooter>
         </form>
       </Card>
+
+      <UpdateCard update={state.update} />
     </div>
   )
 }

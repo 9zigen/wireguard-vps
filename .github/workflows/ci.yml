@@ -17,9 +17,20 @@ jobs:
       - run: sudo apt-get install -y nftables
       - run: make web
       - run: make test
+      - run: bash -n deploy/install.sh
       - run: make dist
       - uses: actions/upload-artifact@v4
-        with: { name: wgdash, path: dist/*.tar.gz }
+        with:
+          name: wgdash
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/install.sh
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
-        with: { files: dist/*.tar.gz }
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/install.sh

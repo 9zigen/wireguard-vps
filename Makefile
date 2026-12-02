@@ -19,15 +19,19 @@ web: web/node_modules
 build: web
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags '$(LDFLAGS)' -o bin/wgdash ./cmd/wgdash
 
-## dist: release tarballs for amd64 and arm64
+## dist: release assets – tarballs for amd64 and arm64, SHA256SUMS and the standalone installer.
+## Asset names carry no version (the release tag does), so install.sh and `wgdash update`
+## can fetch them from releases/latest/download/.
 dist: web
-	@mkdir -p dist
-	@for arch in amd64 arm64; do \
+	@rm -rf dist && mkdir -p dist
+	@set -e; for arch in amd64 arm64; do \
 	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o dist/wgdash-$$arch/wgdash ./cmd/wgdash; \
 	  cp deploy/install.sh deploy/wgdash.service README.md dist/wgdash-$$arch/; \
-	  tar -C dist -czf dist/wgdash-$(VERSION)-linux-$$arch.tar.gz wgdash-$$arch; \
+	  tar -C dist -czf dist/wgdash-linux-$$arch.tar.gz wgdash-$$arch; \
 	done
-	@ls -lh dist/*.tar.gz
+	@cp deploy/install.sh dist/install.sh
+	@cd dist && (sha256sum wgdash-linux-*.tar.gz 2>/dev/null || shasum -a 256 wgdash-linux-*.tar.gz) > SHA256SUMS
+	@ls -lh dist/*.tar.gz dist/SHA256SUMS dist/install.sh
 
 test:
 	go vet ./...

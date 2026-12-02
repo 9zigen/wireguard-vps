@@ -20,27 +20,48 @@ A self-hosted WireGuard server for a VPS, with a web dashboard and flexible rout
 
 ## Stack
 
-- **Backend**: Go 1.24 using only the standard library (`net/http` routing) plus `golang.org/x/crypto` (Curve25519 keys, scrypt). On the host it drives `ip`, `wg` and `nft`. It doesn't use wg-quick or iptables on the server.
+- **Backend**: Go 1.26 using only the standard library (`net/http` routing) plus `golang.org/x/crypto` (Curve25519 keys, scrypt). On the host it drives `ip`, `wg` and `nft`. It doesn't use wg-quick or iptables on the server.
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, [shadcn/ui](https://ui.shadcn.com) (new-york style, Radix primitives), TanStack Query and lucide icons. It is embedded with `go:embed`.
 
 ## Install
 
-On the VPS (Debian/Ubuntu/Fedora/RHEL family), from a release tarball:
+On the VPS (Debian/Ubuntu/Fedora/RHEL family, amd64 or arm64):
 
 ```bash
-tar xzf wgdash-*-linux-amd64.tar.gz && cd wgdash-amd64
+curl -fsSL https://github.com/9zigen/wireguard-vps/releases/latest/download/install.sh | sudo bash -s -- --endpoint vpn.example.com
+```
+
+It downloads the latest release, verifies it against the release's `SHA256SUMS`, and installs it. Prefer to look first? Download a release tarball and run the same script from it:
+
+```bash
+tar xzf wgdash-linux-amd64.tar.gz && cd wgdash-amd64
 sudo ./install.sh --endpoint vpn.example.com
 ```
 
-Or build it yourself (needs Go 1.24+ and Node 20+) and copy it over:
+Or build it yourself (needs Go 1.26+ and Node 22+) and copy it over:
 
 ```bash
 git clone https://github.com/9zigen/wireguard-vps.git && cd wireguard-vps
-make dist                                   # dist/wgdash-<ver>-linux-{amd64,arm64}.tar.gz
-scp dist/wgdash-*-linux-amd64.tar.gz root@vps:
+make dist                                   # dist/wgdash-linux-{amd64,arm64}.tar.gz, SHA256SUMS, install.sh
+scp dist/wgdash-linux-amd64.tar.gz root@vps:
 ```
 
-The installer adds `wireguard-tools`, `nftables` and `iproute2`, turns on IP forwarding, installs `/usr/local/bin/wgdash` and a hardened systemd unit, and prints a generated admin password. Open **51820/udp** in your provider's firewall (plus one port per extra network).
+The installer adds `wireguard-tools`, `nftables` and `iproute2` if they are missing, turns on IP forwarding, installs `/usr/local/bin/wgdash` and a hardened systemd unit, prints a generated admin password, and checks that the service stays up. Open **51820/udp** in your provider's firewall (plus one port per extra network).
+
+Installer options: `--endpoint HOST`, `--bind ADDR`, `--version vX.Y.Z` (a specific release), `--uninstall` (keeps state and keys; add `--purge` to delete them).
+
+### Updating
+
+The dashboard asks GitHub for new releases twice a day and shows a notice when one exists (**Settings → Software** has the details and a *Check now* button). Nothing is installed automatically. To update, on the VPS:
+
+```bash
+sudo wgdash update          # download, verify the checksum, replace the binary, restart the service
+wgdash update -check        # only report; exits 10 when an update is available
+```
+
+Peers stay connected through an update: the WireGuard interfaces live in the kernel and are re-synced, not recreated. State, keys, the password and `/etc/default/wgdash` are untouched. Re-running the installer does the same and also refreshes the systemd unit and sysctl settings – use that when the release notes mention changes to them.
+
+Set `WGDASH_UPDATE_CHECK=0` in `/etc/default/wgdash` to turn the check off; the dashboard then makes no outbound requests.
 
 The dashboard listens on `127.0.0.1:8080` by default, so reach it through SSH:
 
@@ -61,6 +82,7 @@ wgdash set-endpoint HOST
 wgdash apply                  re-apply state to the host
 wgdash down                   remove every interface, route, rule and nft table wgdash created
 wgdash peer-conf NAME         print a peer's client config
+wgdash update [-check]        install the latest release and restart the service
 ```
 
 ## Scenarios
