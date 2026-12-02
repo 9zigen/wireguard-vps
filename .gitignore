@@ -1,0 +1,6 @@
+/bin/
+/dist/
+/dev-state.json
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
