@@ -3,6 +3,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   EllipsisIcon,
+  FileTextIcon,
   KeyRoundIcon,
   NetworkIcon,
   PencilIcon,
@@ -29,6 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { api, type AppState, type Peer, type Status, useApiMutation } from "@/lib/api"
 import { ago, fmtBytes } from "@/lib/format"
@@ -215,7 +217,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                   <TableHead>Routing</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Transfer</TableHead>
-                  <TableHead className="w-12 pr-6" />
+                  <TableHead className="w-24 pr-6" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -224,6 +226,9 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                   const s = status?.peers[p.public_key]
                   const st = peerState(p, status)
                   const r = rates[p.public_key]
+                  // a phone can scan the config unless it is a router's (those carry wg-quick-only lines)
+                  const qr =
+                    p.has_private_key && !p.routed_subnets.length && !p.public_prefixes.length && !p.public_ipv4
                   return (
                     <TableRow key={p.id} className={cn(!p.enabled && "opacity-60")}>
                       <TableCell className="pl-6">
@@ -261,58 +266,75 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                         )}
                       </TableCell>
                       <TableCell className="pr-6">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${p.name}`}>
-                              <EllipsisIcon />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem onSelect={() => dialogs.showConfig(p.id)}>
-                              <QrCodeIcon /> Show config
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => dialogs.open({ peer: p })}>
-                              <PencilIcon /> Edit
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => toggle.mutate(p, onErr)}>
-                              <PowerIcon /> {p.enabled ? "Disable" : "Enable"}
-                            </DropdownMenuItem>
-                            {p.has_private_key && (
+                        <div className="flex items-center justify-end gap-1">
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`${qr ? "QR code and config" : "Config"} for ${p.name}`}
+                                onClick={() => dialogs.showConfig(p.id)}
+                              >
+                                {qr ? <QrCodeIcon /> : <FileTextIcon />}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {qr ? "QR code to scan with the WireGuard app" : "Show config"}
+                            </TooltipContent>
+                          </Tooltip>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${p.name}`}>
+                                <EllipsisIcon />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem onSelect={() => dialogs.showConfig(p.id)}>
+                                <QrCodeIcon /> Show config
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => dialogs.open({ peer: p })}>
+                                <PencilIcon /> Edit
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => toggle.mutate(p, onErr)}>
+                                <PowerIcon /> {p.enabled ? "Disable" : "Enable"}
+                              </DropdownMenuItem>
+                              {p.has_private_key && (
+                                <DropdownMenuItem
+                                  onSelect={async () => {
+                                    if (
+                                      await confirm({
+                                        title: `Rotate keys for ${p.name}?`,
+                                        description:
+                                          "New keys are generated. The current config stops working immediately.",
+                                        confirm: "Rotate keys",
+                                      })
+                                    )
+                                      rotate.mutate(p.id, { ...onErr, onSuccess: () => dialogs.showConfig(p.id) })
+                                  }}
+                                >
+                                  <KeyRoundIcon /> Rotate keys
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem
+                                variant="destructive"
                                 onSelect={async () => {
                                   if (
                                     await confirm({
-                                      title: `Rotate keys for ${p.name}?`,
-                                      description:
-                                        "New keys are generated. The current config stops working immediately.",
-                                      confirm: "Rotate keys",
+                                      title: `Delete ${p.name}?`,
+                                      description: "The peer is removed from the server and can no longer connect.",
+                                      confirm: "Delete",
+                                      destructive: true,
                                     })
                                   )
-                                    rotate.mutate(p.id, { ...onErr, onSuccess: () => dialogs.showConfig(p.id) })
+                                    del.mutate(p.id, onErr)
                                 }}
                               >
-                                <KeyRoundIcon /> Rotate keys
+                                <Trash2Icon /> Delete
                               </DropdownMenuItem>
-                            )}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={async () => {
-                                if (
-                                  await confirm({
-                                    title: `Delete ${p.name}?`,
-                                    description: "The peer is removed from the server and can no longer connect.",
-                                    confirm: "Delete",
-                                    destructive: true,
-                                  })
-                                )
-                                  del.mutate(p.id, onErr)
-                              }}
-                            >
-                              <Trash2Icon /> Delete
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
                       </TableCell>
                     </TableRow>
                   )
