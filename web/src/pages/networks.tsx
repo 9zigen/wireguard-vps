@@ -51,13 +51,13 @@ function uniqueName(state: AppState, base: string) {
 export function EgressBadge({ n, state }: { n: Network; state: AppState }) {
   if (n.egress === "nat")
     return (
-      <Badge variant="success">
+      <Badge variant="secondary">
         <GlobeIcon /> VPS NAT
       </Badge>
     )
   if (n.egress === "peer")
     return (
-      <Badge variant="warning">
+      <Badge variant="secondary">
         <RouteIcon /> via {state.peers.find((p) => p.id === n.exit_peer_id)?.name ?? "?"}
       </Badge>
     )

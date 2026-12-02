@@ -146,7 +146,7 @@ export function UpdatePill({ update }: { update: UpdateInfo }) {
     <Button
       variant="outline"
       size="sm"
-      className="mr-2 h-7 gap-1.5 rounded-full border-public/40 bg-public/10 px-2.5 text-xs text-public-text hover:bg-public/15 hover:text-public-text"
+      className="mr-2 h-7 gap-1.5 rounded-full px-2.5 text-xs"
       onClick={() => show("latest")}
     >
       <ArrowUpCircleIcon className="size-3.5" />
@@ -218,7 +218,7 @@ export function UpdateCard({ update }: { update: UpdateInfo }) {
           {update.latest && (
             <>
               <span className="text-muted-foreground">Latest</span>
-              <Badge variant={update.available ? "public" : "outline"} className="font-mono">
+              <Badge variant={update.available ? "secondary" : "outline"} className="font-mono">
                 {update.latest}
               </Badge>
             </>

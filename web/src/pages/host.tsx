@@ -130,7 +130,9 @@ function HostCards({ info }: { info: HostInfo }) {
   const closed = closedBy(info, open)
   const always = [...info.host.always_tcp.map((p) => "tcp/" + p), ...info.host.always_udp.map((p) => "udp/" + p)]
 
-  const save = async (next: Draft) => {
+  // `only` names the settings an Audit action changes: those are applied on top of what is saved,
+  // so edits still waiting in the form are neither applied nor lost.
+  const save = async (next: Draft, only?: (keyof Draft)[]) => {
     const settings: HostSettings = { ...next, open_ports: toList(next.open_ports.toLowerCase()) }
     const cut = closedBy(info, settings.open_ports)
     if (settings.firewall && !info.settings.firewall) {
@@ -167,7 +169,8 @@ function HostCards({ info }: { info: HostInfo }) {
       if (r.apply_errors?.length)
         toast.warning("Saved, but applying to the host failed", { description: r.apply_errors[0] })
       else toast.success("Host protection updated")
-      setD(toDraft(r.settings))
+      const applied = toDraft(r.settings)
+      setD((prev) => (only ? { ...prev, ...Object.fromEntries(only.map((k) => [k, applied[k]])) } : applied))
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -178,9 +181,9 @@ function HostCards({ info }: { info: HostInfo }) {
   }
 
   const onAction = (c: HostCheck) => {
-    if (c.action === "firewall") void save({ ...d, firewall: true })
-    if (c.action === "ssh_guard") void save({ ...d, firewall: true, ssh_guard: true })
-    if (c.action === "harden") void save({ ...d, harden: true })
+    if (c.action === "firewall") void save({ ...saved, firewall: true }, ["firewall"])
+    if (c.action === "ssh_guard") void save({ ...saved, firewall: true, ssh_guard: true }, ["firewall", "ssh_guard"])
+    if (c.action === "harden") void save({ ...saved, harden: true }, ["harden"])
   }
 
   const counts = { bad: 0, warn: 0 }
@@ -217,7 +220,12 @@ function HostCards({ info }: { info: HostInfo }) {
               <Switch checked={d.firewall} onCheckedChange={(v) => setD({ ...d, firewall: v })} />
             </SwitchRow>
 
-            <div className={cn("grid gap-4 rounded-lg border p-3", !d.firewall && "opacity-60")}>
+            {/* settings that only apply with the firewall on: a soft fill, never faded, so the
+                explanations stay readable while the controls themselves are disabled */}
+            <div className="grid gap-4 rounded-xl bg-foreground/[0.04] p-3">
+              {!d.firewall && (
+                <p className="text-xs text-muted-foreground">Turn on the host firewall to change these.</p>
+              )}
               <div className="grid gap-2">
                 <PortList label="Always open" ports={always} variant="secondary" />
                 <PortList

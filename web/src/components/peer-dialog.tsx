@@ -768,8 +768,8 @@ function ConnectionLine({
       className={cn(
         "grid gap-2 rounded-xl bg-foreground/[0.04] px-3 py-2 text-sm transition-colors duration-300",
         // the box takes the colour of where the connection stands: green once connected, amber when stuck
-        st.tone === "on" && "bg-success/15",
-        stuck && waiting && status && "bg-warning/15",
+        st.tone === "on" && "bg-success/20",
+        stuck && waiting && status && "bg-warning/25 dark:bg-warning/20",
       )}
     >
       <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">

@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   ArrowDownIcon,
+  ArrowUpDownIcon,
   ArrowUpIcon,
   EllipsisIcon,
   FileTextIcon,
@@ -14,6 +15,7 @@ import {
   Trash2Icon,
   UsersIcon,
 } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
@@ -21,6 +23,7 @@ import { RoutingBadges } from "@/components/peer-badges"
 import { type PeerTone, peerState, seenText, StatusDot, toneText } from "@/components/peer-status"
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, type CardTone } from "@/components/ui/card"
 import {
   DropdownMenu,
@@ -106,6 +109,42 @@ function Fleet({ peers, status }: { peers: Peer[]; status?: Status }) {
   )
 }
 
+type SortKey = "status" | "transfer"
+const STATUS_ORDER: Record<PeerTone, number> = { on: 0, idle: 1, new: 2, off: 3 }
+
+/** A sortable column header: click to sort, click again to reverse, a third time to clear. */
+function SortHead({
+  label,
+  k,
+  sort,
+  onSort,
+  className,
+}: {
+  label: string
+  k: SortKey
+  sort: { key: SortKey; desc: boolean } | null
+  onSort: (k: SortKey) => void
+  className?: string
+}) {
+  const active = sort?.key === k
+  const Icon = !active ? ArrowUpDownIcon : sort.desc ? ArrowDownIcon : ArrowUpIcon
+  return (
+    <TableHead className={className} aria-sort={!active ? "none" : sort.desc ? "descending" : "ascending"}>
+      <button
+        type="button"
+        onClick={() => onSort(k)}
+        className={cn(
+          "inline-flex cursor-pointer items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          active && "text-foreground",
+        )}
+      >
+        {label}
+        <Icon className={cn("size-3.5", !active && "opacity-50")} aria-hidden />
+      </button>
+    </TableHead>
+  )
+}
+
 export function PeersPage({ state, status }: { state: AppState; status?: Status }) {
   const [filter, setFilter] = React.useState("all")
   const [q, setQ] = React.useState("")
@@ -113,7 +152,19 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
   const networkId = filter !== "all" ? filter : undefined
   const rates = useRates(status)
   const confirm = useConfirm()
+  const qc = useQueryClient()
   const searchRef = React.useRef<HTMLInputElement>(null)
+  const [sort, setSort] = React.useState<{ key: SortKey; desc: boolean } | null>(null)
+  const [selected, setSelected] = React.useState<Set<string>>(new Set())
+  const [bulkBusy, setBulkBusy] = React.useState(false)
+  const onSort = (k: SortKey) =>
+    setSort((s) =>
+      s?.key !== k
+        ? { key: k, desc: k === "transfer" }
+        : s.desc === (k === "transfer")
+          ? { key: k, desc: !s.desc }
+          : null,
+    )
 
   // N adds a peer, / jumps to search – only when nothing else wants the key.
   React.useEffect(() => {
@@ -136,11 +187,34 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
   }, [dialogs, networkId])
 
   const netById = (id: string) => state.networks.find((n) => n.id === id)
-  const rows = state.peers.filter(
+  const filtered = state.peers.filter(
     (p) =>
       (filter === "all" || p.network_id === filter) &&
       (!q || `${p.name} ${p.address} ${p.notes}`.toLowerCase().includes(q.toLowerCase())),
   )
+  const traffic = (p: Peer) => {
+    const v = status?.peers[p.public_key]
+    return v ? v.rx + v.tx : -1
+  }
+  const rows = !sort
+    ? filtered
+    : [...filtered].sort((a, b) => {
+        const d =
+          sort.key === "status"
+            ? STATUS_ORDER[peerState(a, status).tone] - STATUS_ORDER[peerState(b, status).tone]
+            : traffic(a) - traffic(b)
+        return sort.desc ? -d : d
+      })
+  // selection only counts peers that are still shown
+  const picked = rows.filter((p) => selected.has(p.id))
+  const allPicked = rows.length > 0 && picked.length === rows.length
+  const pick = (id: string, on: boolean) =>
+    setSelected((s) => {
+      const n = new Set(s)
+      if (on) n.add(id)
+      else n.delete(id)
+      return n
+    })
 
   const online = state.peers.filter((p) => peerState(p, status).tone === "on").length
   let rx = 0,
@@ -235,6 +309,97 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
       destructive: true,
       typeToConfirm: carries.length > 0 ? p.name : undefined,
     }
+  }
+
+  // Several peers at once: the same confirmations as for one, then one request per peer.
+  const runBulk = async (label: string, list: Peer[], call: (p: Peer) => Promise<unknown>) => {
+    setBulkBusy(true)
+    const failed: string[] = []
+    for (const p of list) {
+      try {
+        await call(p)
+      } catch (e) {
+        failed.push(`${p.name}: ${(e as Error).message}`)
+      }
+    }
+    setBulkBusy(false)
+    qc.invalidateQueries({ queryKey: ["state"] })
+    qc.invalidateQueries({ queryKey: ["plan"] })
+    if (failed.length) toast.error(`${label}: ${failed.length} of ${list.length} failed`, { description: failed[0] })
+    return failed.length === 0
+  }
+  const bulkEnable = async (enabled: boolean) => {
+    const list = picked.filter((p) => p.enabled !== enabled)
+    if (!list.length) return
+    const exposing = list.filter((p) => p.public_ipv4 || p.public_prefixes.length)
+    if (
+      !enabled &&
+      exposing.length > 0 &&
+      !(await confirm({
+        title: `Disable ${list.length === 1 ? list[0].name : `${list.length} peers`}?`,
+        description: (
+          <>
+            {exposing.map((p) => p.name).join(", ")} {exposing.length === 1 ? "receives" : "receive"} public addresses.
+            While disabled, nothing behind {exposing.length === 1 ? "it" : "them"} is reachable on those addresses.
+          </>
+        ),
+        confirm: "Disable",
+        destructive: true,
+      }))
+    )
+      return
+    const ok = await runBulk(enabled ? "Enable" : "Disable", list, (p) =>
+      api("PATCH", `/api/peers/${p.id}`, { enabled }),
+    )
+    if (ok)
+      toast.success(
+        `${list.length === 1 ? list[0].name : `${list.length} peers`} ${enabled ? "enabled" : "disabled"}`,
+        {
+          duration: 10000,
+          action: {
+            label: "Undo",
+            onClick: () => void runBulk("Undo", list, (p) => api("PATCH", `/api/peers/${p.id}`, { enabled: !enabled })),
+          },
+        },
+      )
+  }
+  const bulkDelete = async () => {
+    const list = picked
+    if (!list.length) return
+    if (list.length === 1) {
+      if (await confirm(deleteConfirm(list[0]))) del.mutate(list[0].id, onErr)
+      setSelected(new Set())
+      return
+    }
+    const carrying = list.filter((p) => p.public_ipv4 || p.public_prefixes.length || p.routed_subnets.length)
+    const online = list.filter((p) => peerState(p, status).tone === "on")
+    const ok = await confirm({
+      title: `Delete ${list.length} peers?`,
+      description: (
+        <span className="grid gap-2">
+          <span>
+            <span className="text-foreground">{list.map((p) => p.name).join(", ")}</span> are removed and their keys
+            deleted. This cannot be undone: each device has to be set up again.
+          </span>
+          {online.length > 0 && (
+            <span className="text-foreground">Connected right now: {online.map((p) => p.name).join(", ")}.</span>
+          )}
+          {carrying.length > 0 && (
+            <span>
+              {carrying.map((p) => p.name).join(", ")} {carrying.length === 1 ? "carries" : "carry"} public addresses or
+              LANs, which stop working too.
+            </span>
+          )}
+        </span>
+      ),
+      confirm: `Delete ${list.length} peers`,
+      destructive: true,
+      typeToConfirm: carrying.length > 0 ? `delete ${list.length} peers` : undefined,
+    })
+    if (!ok) return
+    if (await runBulk("Delete", list, (p) => api("DELETE", `/api/peers/${p.id}`)))
+      toast.success(`${list.length} peers deleted`)
+    setSelected(new Set())
   }
 
   const actionsFor = (p: Peer, qr: boolean) => (
@@ -356,11 +521,19 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                 aria-label="Search peers"
                 aria-keyshortcuts="/"
                 placeholder="Search…"
-                className="w-full pl-8 sm:w-48"
+                className="w-full pl-8 sm:w-48 lg:pr-8"
               />
+              {!q && (
+                <kbd className="pointer-events-none absolute top-2 right-2 hidden h-5 items-center rounded bg-foreground/[0.07] px-1.5 font-mono text-[11px] text-muted-foreground lg:inline-flex">
+                  /
+                </kbd>
+              )}
             </div>
             <Button onClick={() => dialogs.open({ networkId })} aria-keyshortcuts="n">
               <PlusIcon /> Add peer
+              <kbd className="hidden h-5 items-center rounded bg-primary-foreground/15 px-1.5 font-mono text-[11px] lg:inline-flex">
+                N
+              </kbd>
             </Button>
           </div>
         </CardHeader>
@@ -443,15 +616,49 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                 })}
               </ul>
               <div className="hidden lg:block">
+                {picked.length > 0 && (
+                  <div
+                    role="toolbar"
+                    aria-label="Selected peers"
+                    className="mx-6 mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-background/70 px-3 py-2 text-sm"
+                  >
+                    <span className="mr-auto font-medium">{picked.length} selected</span>
+                    <Button size="sm" variant="ghost" disabled={bulkBusy} onClick={() => void bulkEnable(true)}>
+                      <PowerIcon /> Enable
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={bulkBusy} onClick={() => void bulkEnable(false)}>
+                      <PowerIcon /> Disable
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive-text hover:text-destructive-text"
+                      disabled={bulkBusy}
+                      onClick={() => void bulkDelete()}
+                    >
+                      <Trash2Icon /> Delete
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={bulkBusy} onClick={() => setSelected(new Set())}>
+                      Clear
+                    </Button>
+                  </div>
+                )}
                 <Table>
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="pl-6">Peer</TableHead>
+                      <TableHead className="w-10 pr-0 pl-6">
+                        <Checkbox
+                          aria-label="Select all shown peers"
+                          checked={allPicked ? true : picked.length > 0 ? "indeterminate" : false}
+                          onCheckedChange={(v) => setSelected(v === true ? new Set(rows.map((p) => p.id)) : new Set())}
+                        />
+                      </TableHead>
+                      <TableHead className="pl-3">Peer</TableHead>
                       <TableHead className="hidden xl:table-cell">Network</TableHead>
                       <TableHead className="hidden xl:table-cell">Address</TableHead>
                       <TableHead>Routing</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Transfer</TableHead>
+                      <SortHead label="Status" k="status" sort={sort} onSort={onSort} />
+                      <SortHead label="Transfer" k="transfer" sort={sort} onSort={onSort} className="text-right" />
                       <TableHead className="w-24 pr-6" />
                     </TableRow>
                   </TableHeader>
@@ -463,8 +670,19 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                       const r = rates[p.public_key]
                       const qr = scannable(p)
                       return (
-                        <TableRow key={p.id} className={cn(!p.enabled && "text-muted-foreground")}>
-                          <TableCell className="pl-6">
+                        <TableRow
+                          key={p.id}
+                          data-state={selected.has(p.id) ? "selected" : undefined}
+                          className={cn(!p.enabled && "text-muted-foreground")}
+                        >
+                          <TableCell className="w-10 pr-0 pl-6">
+                            <Checkbox
+                              aria-label={`Select ${p.name}`}
+                              checked={selected.has(p.id)}
+                              onCheckedChange={(v) => pick(p.id, v === true)}
+                            />
+                          </TableCell>
+                          <TableCell className="pl-3">
                             <button
                               type="button"
                               className="block cursor-pointer rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
@@ -504,17 +722,17 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                             ) : null}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {/* always two lines tall, so a row doesn't change height as traffic starts and stops */}
                             {s?.handshake ? (
-                              <div>
-                                ↓{fmtBytes(s.tx)} ↑{fmtBytes(s.rx)}
-                              </div>
+                              <>
+                                <div>
+                                  ↓{fmtBytes(s.tx)} ↑{fmtBytes(s.rx)}
+                                </div>
+                                <div className="text-muted-foreground">{fmtBytes((r?.tx ?? 0) + (r?.rx ?? 0))}/s</div>
+                              </>
                             ) : (
-                              <div className="text-muted-foreground">—</div>
+                              <div className="flex h-[2lh] items-center justify-end text-muted-foreground">—</div>
                             )}
-                            {/* always two lines, so a row doesn't change height as traffic starts and stops */}
-                            <div className="text-muted-foreground">
-                              {s?.handshake ? `${fmtBytes((r?.tx ?? 0) + (r?.rx ?? 0))}/s` : "\u00a0"}
-                            </div>
                           </TableCell>
                           <TableCell className="pr-6">{actionsFor(p, qr)}</TableCell>
                         </TableRow>

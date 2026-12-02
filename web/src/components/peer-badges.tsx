@@ -10,7 +10,7 @@ export function RoutingBadges({ peer: p }: { peer: Peer }) {
   return (
     <div className="flex flex-wrap gap-1">
       {p.is_exit ? (
-        <Badge variant="warning">
+        <Badge variant="secondary">
           <RouteIcon /> exit node
         </Badge>
       ) : (
@@ -65,7 +65,7 @@ export function InternetBadge({ peer: p, state }: { peer: Peer; state: AppState 
   switch (p.internet) {
     case "vps":
       return (
-        <Badge variant="success">
+        <Badge variant="secondary">
           <GlobeIcon /> via VPS
         </Badge>
       )
@@ -73,20 +73,20 @@ export function InternetBadge({ peer: p, state }: { peer: Peer; state: AppState 
       const n = state.networks.find((x) => x.id === p.network_id)
       const ex = state.peers.find((x) => x.id === n?.exit_peer_id)
       return (
-        <Badge variant="warning">
+        <Badge variant="secondary">
           <RouteIcon /> via {ex?.name ?? "exit"}
         </Badge>
       )
     }
     case "exit-node":
       return (
-        <Badge variant="warning">
+        <Badge variant="secondary">
           <RouteIcon /> exit node
         </Badge>
       )
     case "blocked":
       return (
-        <Badge variant="destructive">
+        <Badge variant="outline" className="text-muted-foreground">
           <CircleSlashIcon /> blocked
         </Badge>
       )

@@ -57,7 +57,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
                   {peers.map((b) => (
                     <TableCell key={b.id} className="px-1 text-center">
                       {a.id === b.id ? (
-                        <span className="text-muted-foreground/40">·</span>
+                        <span className="text-muted-foreground">·</span>
                       ) : a.reaches.includes(b.id) ? (
                         <CheckIcon
                           className="mx-auto size-4 text-success-text"
@@ -65,7 +65,7 @@ export function AccessMatrix({ state }: { state: AppState }) {
                         />
                       ) : (
                         <MinusIcon
-                          className="mx-auto size-4 text-muted-foreground/30"
+                          className="mx-auto size-4 text-muted-foreground"
                           aria-label={`${a.name} cannot reach ${b.name}`}
                         />
                       )}

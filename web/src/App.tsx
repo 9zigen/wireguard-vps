@@ -176,7 +176,7 @@ function Notices({ count, children }: { count: number; children: React.ReactNode
           aria-expanded={open}
           aria-controls="notices"
           onClick={() => setOpen((o) => !o)}
-          className="flex items-center gap-2 rounded-xl bg-warning/15 px-4 py-2.5 text-left text-sm font-medium text-warning-text outline-none focus-visible:ring-2 focus-visible:ring-ring sm:hidden"
+          className="flex items-center gap-2 rounded-xl bg-warning/25 px-4 py-2.5 text-left text-sm font-medium text-warning-text outline-none focus-visible:ring-2 focus-visible:ring-ring sm:hidden dark:bg-warning/20"
         >
           <TriangleAlertIcon className="size-4 shrink-0" />
           <span className="flex-1">{count} notices about this server</span>
@@ -195,6 +195,11 @@ export default function App() {
   const unauthorized = state.error instanceof ApiError && state.error.status === 401
   const status = useStatus(!!state.data && !unauthorized)
   const [tab, setTab] = useHashTab()
+  const tabLabel = TABS.find((t) => t.id === tab)?.label ?? "Peers"
+  // the browser tab and history name the page you are on
+  React.useEffect(() => {
+    document.title = `${tabLabel} · wgdash`
+  }, [tabLabel])
   const qc = useQueryClient()
   const reapply = useApiMutation(() => api("POST", "/api/apply"), { success: "Configuration applied" })
 
@@ -286,6 +291,7 @@ export default function App() {
             </header>
 
             <main className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)] gap-4 px-4 py-6">
+              <h1 className="sr-only">{tabLabel}</h1>
               <UpdateBanner update={s.update} />
               <Notices count={[s.dry_run, !s.settings.endpoint, s.warnings.length > 0].filter(Boolean).length}>
                 {s.dry_run && (

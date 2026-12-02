@@ -47,7 +47,7 @@
 
 :root {
   --radius: 0.625rem;
-  --background: oklch(0.995 0 0);
+  --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
@@ -64,7 +64,7 @@
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
-  --input: oklch(0.64 0 0);
+  --input: oklch(0.58 0 0);
   /* keyboard focus: solid and at least 3:1 against the page in both themes */
   --ring: oklch(0.6 0 0);
   --success: oklch(0.627 0.17 149);
@@ -76,13 +76,14 @@
   --warning-text: oklch(0.45 0.11 65);
   --destructive-text: oklch(0.5 0.2 27);
   --public-text: oklch(0.43 0.17 262);
-  /* surfaces: panels are told apart by soft filled colour, not by borders. Pale and low in
-     chroma, so none of them reads as a status. Things nested in a panel sit on a lighter fill. */
-  --tint-stone: oklch(0.962 0.004 250);
-  --tint-sky: oklch(0.958 0.022 235);
-  --tint-mint: oklch(0.96 0.026 165);
-  --tint-peach: oklch(0.962 0.026 60);
-  --tint-sand: oklch(0.965 0.022 92);
+  /* surfaces: panels are told apart by soft filled colour, not by borders. Chroma stays at or
+     below 0.024 so status fills (alerts, badges) always carry more colour than decoration; hues
+     sit far enough apart that neighbouring panels never match. Nested things sit on a lighter fill. */
+  --tint-stone: oklch(0.953 0.008 255);
+  --tint-sky: oklch(0.948 0.022 230);
+  --tint-mint: oklch(0.95 0.022 170);
+  --tint-peach: oklch(0.952 0.024 40);
+  --tint-sand: oklch(0.958 0.024 105);
   /* wayfinding in the top navigation: a soft tint marks where you are, the solid hue marks
      keyboard focus. Violet, so it never reads as a status (green, amber, red) or "public" (blue). */
   --nav: oklch(0.52 0.2 295);
@@ -108,7 +109,7 @@
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 36%);
+  --input: oklch(1 0 0 / 42%);
   --ring: oklch(0.62 0 0);
   --success: oklch(0.72 0.17 149);
   --warning: oklch(0.8 0.15 75);
@@ -117,11 +118,11 @@
   --warning-text: oklch(0.84 0.14 75);
   --destructive-text: oklch(0.75 0.17 22);
   --public-text: oklch(0.8 0.11 262);
-  --tint-stone: oklch(0.215 0.004 250);
-  --tint-sky: oklch(0.235 0.028 235);
-  --tint-mint: oklch(0.235 0.026 165);
-  --tint-peach: oklch(0.24 0.026 60);
-  --tint-sand: oklch(0.24 0.02 92);
+  --tint-stone: oklch(0.215 0.006 255);
+  --tint-sky: oklch(0.235 0.028 230);
+  --tint-mint: oklch(0.235 0.026 170);
+  --tint-peach: oklch(0.24 0.028 40);
+  --tint-sand: oklch(0.24 0.026 105);
   --nav: oklch(0.74 0.15 295);
   --nav-soft: oklch(0.38 0.12 295);
   --nav-foreground: oklch(0.18 0.03 295);

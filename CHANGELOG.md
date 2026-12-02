@@ -3,6 +3,16 @@
 Release notes for wgdash. The dashboard shows a new version's section before you update, and the
 running version's section afterward.
 
+## v0.1.9
+
+- Easier to see. Switches, checkboxes and text fields have clearer edges on every panel, so an unchecked switch no longer looks disabled. The selected option in choices like Full / Split / Custom is a raised white segment. Panels stand out a little more from the page in light mode, and denied cells in the access matrix are visible.
+- Warnings and status tags carry more colour than the decorative panels, so the dry-run notice no longer blends into the stat cards. Neighbouring panels use clearly different tones.
+- On the Host tab, the settings that need the host firewall stay readable while it is off, with a note saying how to change them.
+- The Host tab's Audit buttons now apply only their own change. Before, they also applied edits that were still waiting in the form.
+- Select several peers to enable, disable or delete them together, and sort the peer table by status or traffic. The search field and the Add peer button show their keyboard shortcuts (<kbd>/</kbd> and <kbd>N</kbd>).
+- Green, amber and red now only mean status. Network egress, exit nodes and "update available" use neutral labels with icons.
+- Every page has proper headings and its own browser tab title, and standing notices such as dry-run mode are no longer announced to screen readers on every load.
+
 ## v0.1.8
 
 - **Host tab: protect the VPS itself.** An optional host firewall drops every new connection except SSH, WireGuard, the dashboard and the ports you open. Before you apply it, it shows which listening services it would close. `sudo wgdash firewall off` is the way back in from the console.

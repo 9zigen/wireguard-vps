@@ -14,7 +14,7 @@ export const toneClass: Record<CardTone, string> = {
 }
 
 /** Tones in the order neighbouring tiles use them, so adjacent ones never match. */
-export const TONE_CYCLE: CardTone[] = ["sky", "mint", "peach", "sand", "stone"]
+export const TONE_CYCLE: CardTone[] = ["sky", "peach", "mint", "sand", "stone"]
 
 function Card({ className, tone = "stone", ...props }: React.ComponentProps<"div"> & { tone?: CardTone }) {
   return (
@@ -44,8 +44,9 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="card-title" className={cn("leading-none font-semibold", className)} {...props} />
+// A heading, so screen-reader users can jump between panels.
+function CardTitle({ className, ...props }: React.ComponentProps<"h2">) {
+  return <h2 data-slot="card-title" className={cn("leading-none font-semibold", className)} {...props} />
 }
 
 function CardDescription({ className, ...props }: React.ComponentProps<"div">) {

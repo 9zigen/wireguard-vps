@@ -14,10 +14,10 @@ const badgeVariants = cva(
         secondary: "border-transparent bg-foreground/[0.07] text-foreground [a&]:hover:bg-foreground/10",
         destructive: "border-transparent bg-destructive/10 text-destructive-text dark:bg-destructive/20",
         outline: "border-transparent bg-foreground/[0.045] text-foreground [a&]:hover:bg-foreground/[0.08]",
-        success: "border-transparent bg-success/15 text-success-text",
-        warning: "border-transparent bg-warning/15 text-warning-text",
+        success: "border-transparent bg-success/20 text-success-text",
+        warning: "border-transparent bg-warning/25 text-warning-text",
         // reachable from the internet: outlined as well as tinted, so it never reads as a status
-        public: "border-public/40 bg-public/10 text-public-text",
+        public: "border-public/40 bg-public/15 text-public-text",
       },
     },
     defaultVariants: { variant: "default" },
