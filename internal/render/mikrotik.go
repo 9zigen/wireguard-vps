@@ -23,9 +23,15 @@ import (
 //   - mode "inbound": only replies to connections that arrived through the VPS go back
 //     through it (connection mark -> routing mark); the LAN's IPv4 internet stays on the ISP.
 
+// Mode "wan" is different in kind: the tunnel becomes a regular WAN uplink. The interface joins
+// the router's WAN interface list, so the firewall and NAT rules the admin already has apply to
+// it, and two /1 routes send all internet traffic through it. No routing table, marks or filter
+// rules of our own are added.
+
 const (
 	MikroTikFull    = "full"
 	MikroTikInbound = "inbound"
+	MikroTikWAN     = "wan"
 )
 
 type MikroTikOpts struct {
@@ -36,6 +42,13 @@ type MikroTikOpts struct {
 	LANSubnets  []string `json:"lan_subnets"`  // IPv4 LAN subnets (mode full)
 	IPv6Inbound bool     `json:"ipv6_inbound"` // allow new inbound IPv6 connections to the LAN
 	DMZHost     string   `json:"dmz_host"`     // forward all inbound IPv4 to this LAN host
+	WANList     string   `json:"wan_list"`     // mode wan: interface list the firewall treats as WAN
+	// ISPIface (mode wan) lists the internet uplinks the tunnel itself runs over, in order of
+	// preference, separated by commas: an interface name for point-to-point links (PPPoE), the
+	// gateway address for Ethernet/DHCP uplinks. The tunnel moves to the next when one fails.
+	ISPIface string `json:"isp_iface"`
+
+	uplinks []string
 }
 
 var rosNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$`)
@@ -46,8 +59,26 @@ func (o *MikroTikOpts) normalize(p *store.Peer) error {
 	if o.Mode == "" {
 		o.Mode = MikroTikInbound
 	}
-	if o.Mode != MikroTikFull && o.Mode != MikroTikInbound {
-		return &store.ValidationError{Msg: "mode must be full or inbound"}
+	if o.Mode != MikroTikFull && o.Mode != MikroTikInbound && o.Mode != MikroTikWAN {
+		return &store.ValidationError{Msg: "mode must be inbound, full or wan"}
+	}
+	if o.WANList == "" {
+		o.WANList = "WAN"
+	}
+	if strings.TrimSpace(o.ISPIface) == "" {
+		o.ISPIface = "pppoe-out1"
+	}
+	o.uplinks = strings.FieldsFunc(o.ISPIface, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
+	if len(o.uplinks) == 0 || len(o.uplinks) > 4 {
+		return &store.ValidationError{Msg: "give one to four internet uplinks"}
+	}
+	for _, u := range o.uplinks {
+		if _, err := netip.ParseAddr(u); err != nil && !rosNameRE.MatchString(u) {
+			return &store.ValidationError{Msg: "internet uplinks: interface names or gateway addresses, separated by commas"}
+		}
+	}
+	if !rosNameRE.MatchString(o.WANList) {
+		return &store.ValidationError{Msg: "interface and list names: letters, digits, _ . - only"}
 	}
 	if o.Iface == "" {
 		o.Iface = "wg-vps"
@@ -97,7 +128,7 @@ func q(s string) string {
 // removeLines deletes every object tagged with tag, in dependency order.
 func removeLines(tag string) []string {
 	menus := []string{
-		"/ip firewall filter", "/ip firewall nat", "/ip firewall mangle", "/ipv6 firewall filter",
+		"/interface list member", "/ip firewall filter", "/ip firewall nat", "/ip firewall mangle", "/ipv6 firewall filter",
 		"/ip firewall address-list", "/ipv6 firewall address-list", "/routing rule",
 		"/ip route", "/ipv6 route", "/ip address", "/ipv6 address", "/routing table",
 		"/interface wireguard peers", "/interface wireguard",
@@ -144,7 +175,9 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	// firewall rule placed at the top of a chain (works on an empty rule list too)
 	top := func(menu, args string) {
-		w(":if ([:len [%s find]] > 0) do={%s add %s place-before=0} else={%s add %s}", menu, menu, args, menu, args)
+		// place-before takes an item id; a bare number only works after an interactive "print"
+		w(":if ([:len [%s find where !dynamic]] > 0) do={%s add %s place-before=[:pick [%s find where !dynamic] 0]} else={%s add %s}",
+			menu, menu, args, menu, menu, args)
 	}
 
 	endpoint := st.Settings.Endpoint
@@ -172,8 +205,20 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	vpn6 = slicesWithout(vpn6, p.PublicPrefixes)
 
 	modeText := "test - public IP inbound only; the LAN's IPv4 internet keeps using the ISP"
-	if o.Mode == MikroTikFull {
+	switch o.Mode {
+	case MikroTikFull:
 		modeText = "full - all LAN internet leaves through the VPS"
+	case MikroTikWAN:
+		modeText = "regular WAN - the tunnel replaces the ISP uplink as the internet connection; your own firewall applies"
+	}
+	// In WAN mode the endpoint must be an address: with all traffic (DNS included) going through
+	// the tunnel, a hostname could not be resolved before the tunnel is up.
+	vpsAddr := env.WANAddr4
+	if a, err := netip.ParseAddr(st.Settings.Endpoint); err == nil {
+		vpsAddr = a.String()
+	}
+	if o.Mode == MikroTikWAN && vpsAddr != "" {
+		endpoint = vpsAddr
 	}
 	w("# wgdash - MikroTik RouterOS 7 script for peer %q (network %s / %s)", p.Name, n.Name, n.Iface)
 	w("# Mode: %s", modeText)
@@ -229,6 +274,10 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 		}
 	}
 	w("")
+	if o.Mode == MikroTikWAN {
+		wanMode(w, top, c, o, p, vpsAddr, len(pub6) > 0 || n.CIDR6 != "", pub4)
+		return b.String(), nil
+	}
 	w("# --- routing table for traffic that must leave through the VPS")
 	w("/routing table add name=%s fib %s", wg, c(""))
 	w("/ip route add dst-address=0.0.0.0/0 gateway=%s routing-table=%s %s", wg, wg, c(""))
@@ -282,6 +331,72 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	w("")
 	w(":log info \"wgdash: %s configured (%s mode)\"", wg, o.Mode)
 	return b.String(), nil
+}
+
+// wanMode writes the "regular WAN" part of the script: after it, the router treats the tunnel
+// exactly like its internet uplink.
+func wanMode(w func(string, ...any), top func(menu, args string), c func(string) string, o MikroTikOpts, p *store.Peer,
+	vpsAddr string, v6 bool, pub4 string) {
+	wg := o.Iface
+	if len(o.uplinks) > 1 {
+		w("# --- the tunnel itself runs over your internet uplinks, in this order of preference. When one")
+		w("# fails the next route takes over and the tunnel follows; an uplink given as a gateway address")
+		w("# is watched with check-gateway=ping, an interface (PPPoE) drops out when it goes down.")
+	} else {
+		w("# --- the tunnel itself keeps using the ISP uplink (otherwise it would try to run inside itself)")
+	}
+	menu, dst := "/ip route", vpsAddr+"/32"
+	switch {
+	case vpsAddr == "":
+		w("# wgdash does not know the VPS address: replace <VPS_PUBLIC_IP> below and in the peer above")
+		dst = "<VPS_PUBLIC_IP>/32"
+	case is6(vpsAddr):
+		menu, dst = "/ipv6 route", vpsAddr+"/128"
+	}
+	for i, up := range o.uplinks {
+		extra := ""
+		if len(o.uplinks) > 1 {
+			extra = fmt.Sprintf(" distance=%d", i+1)
+			if _, err := netip.ParseAddr(up); err == nil {
+				extra += " check-gateway=ping"
+			}
+		}
+		w("%s add dst-address=%s gateway=%s%s %s", menu, dst, up, extra, c("VPS endpoint via "+up))
+	}
+	w("")
+	w("# --- a regular WAN: member of the %s interface list, so your existing firewall rules apply to it", o.WANList)
+	w(":if ([:len [/interface list find where name=%s]] = 0) do={/interface list add name=%s %s}", q(o.WANList), q(o.WANList), c(""))
+	w("/interface list member add list=%s interface=%s %s", q(o.WANList), wg, c(""))
+	w("")
+	w("# --- all internet through the tunnel. Two /1 routes win over the ISP default route without")
+	w("# changing it; routes to your LAN and to other private connections are more specific and still win.")
+	w("/ip route add dst-address=0.0.0.0/1 gateway=%s %s", wg, c("internet via VPS"))
+	w("/ip route add dst-address=128.0.0.0/1 gateway=%s %s", wg, c("internet via VPS"))
+	if v6 {
+		w("/ipv6 route add dst-address=2000::/3 gateway=%s %s", wg, c("internet via VPS"))
+	}
+	w("")
+	w("# --- NAT: traffic leaves as the tunnel address %s; the VPS maps that to its public IP.", p.Address)
+	w("# Placed first so that a src-nat rule written for the ISP uplink cannot rewrite it to the ISP address.")
+	top("/ip firewall nat", fmt.Sprintf("chain=srcnat out-interface=%s action=masquerade %s", wg, c("")))
+	if o.DMZHost != "" {
+		w("/ip firewall nat add chain=dstnat in-interface=%s dst-address=%s src-address-list=!%s action=dst-nat to-addresses=%s %s",
+			wg, p.Address, q("wgdash-"+wg), o.DMZHost, c("DMZ - all inbound IPv4 to "+o.DMZHost))
+	}
+	w("")
+	w("# --- port forwards: inbound connections arrive on %s addressed to %s", wg, p.Address)
+	if pub4 != "" {
+		w("# (the VPS forwards %s to it). Match them with in-interface=%s or in-interface-list=%s, for example:", pub4, wg, o.WANList)
+	} else {
+		w("# Match them with in-interface=%s or in-interface-list=%s, for example:", wg, o.WANList)
+	}
+	w("#   /ip firewall nat add chain=dstnat in-interface=%s protocol=tcp dst-port=443 action=dst-nat to-addresses=192.168.88.10", wg)
+	w("# Rules that match the ISP interface by name or its public address do not apply to this uplink.")
+	w("")
+	w("# --- DNS: the router's own lookups now leave through the VPS. If names stop resolving, your ISP's")
+	w("# resolvers refuse outside clients: /ip dns set servers=1.1.1.1,9.9.9.9")
+	w("")
+	w(":log info \"wgdash: %s configured (regular WAN)\"", wg)
 }
 
 func slicesWithout(l, remove []string) []string {

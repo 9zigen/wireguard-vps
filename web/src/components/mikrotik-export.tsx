@@ -12,7 +12,14 @@ import { api, type Peer } from "@/lib/api"
 import { toList } from "@/lib/format"
 import { isV6 } from "@/lib/templates"
 
-type Mode = "inbound" | "full"
+type Mode = "inbound" | "full" | "wan"
+
+const MODE_HELP: Record<Mode, string> = {
+  inbound:
+    "Safe first test: the public IPv4 and IPv6 prefix reach your network and replies return through the VPS, but your LAN keeps browsing via your ISP over IPv4. Only IPv6 from the new public prefix uses the VPS. Nothing existing is changed.",
+  full: "All LAN internet leaves from the VPS's public IP, using wgdash's own routing table and firewall rules for the tunnel. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes.",
+  wan: "The tunnel becomes your internet uplink. It joins the WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and all internet traffic (the router's own included) goes through the VPS. wgdash adds no firewall rules of its own.",
+}
 
 function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }))
@@ -34,6 +41,8 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
     lan_subnets: peer.routed_subnets.filter((s) => !isV6(s)).join(", "),
     ipv6_inbound: false,
     dmz_host: "",
+    wan_list: "WAN",
+    isp_iface: "pppoe-out1",
   })
   const set = <K extends keyof typeof o>(k: K, v: (typeof o)[K]) => setO((x) => ({ ...x, [k]: v }))
   const [out, setOut] = React.useState<{ script: string; removal: string } | null>(null)
@@ -61,14 +70,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
 
   return (
     <div className="grid gap-4">
-      <Field
-        label="Mode"
-        hint={
-          o.mode === "inbound"
-            ? "Safe first test: the public IPv4 and IPv6 prefix reach your network and replies return through the VPS, but your LAN keeps browsing via your ISP over IPv4. Only IPv6 from the new public prefix uses the VPS. Nothing existing is changed."
-            : "Case 1 in full: all LAN internet leaves from the VPS's public IP. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes."
-        }
-      >
+      <Field label="Mode" hint={MODE_HELP[o.mode]}>
         <ToggleGroup
           type="single"
           variant="outline"
@@ -77,7 +79,8 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
           className="w-full"
         >
           <ToggleGroupItem value="inbound">Test · inbound only</ToggleGroupItem>
-          <ToggleGroupItem value="full">Full · all LAN internet</ToggleGroupItem>
+          <ToggleGroupItem value="full">Full · LAN internet</ToggleGroupItem>
+          <ToggleGroupItem value="wan">Regular WAN</ToggleGroupItem>
         </ToggleGroup>
       </Field>
 
@@ -104,11 +107,35 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
         </Field>
       )}
 
+      {o.mode === "wan" && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Internet uplinks"
+            hint="Your ISP connections, in order of preference, separated by commas. Use the interface name for PPPoE and the gateway address for Ethernet or DHCP uplinks. With more than one, the tunnel moves to the next when an uplink fails."
+            className="content-start"
+          >
+            <Input
+              className="font-mono"
+              value={o.isp_iface}
+              onChange={(e) => set("isp_iface", e.target.value)}
+              placeholder="pppoe-out1, 192.168.100.1"
+            />
+          </Field>
+          <Field
+            label="WAN interface list"
+            hint="The list your firewall rules use for the internet side (WAN in the default configuration)."
+            className="content-start"
+          >
+            <Input className="font-mono" value={o.wan_list} onChange={(e) => set("wan_list", e.target.value)} />
+          </Field>
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-2">
         {peer.public_ipv4_resolved && (
           <Field
             label="DMZ host (optional)"
-            hint={`Forward every port of ${peer.public_ipv4_resolved} to one LAN host. Otherwise add dst-nat rules with in-interface=${o.iface}.`}
+            hint={`Forward every port of ${peer.public_ipv4_resolved} to one LAN host. Otherwise add dst-nat rules with in-interface=${o.iface}; connections arrive addressed to ${peer.address}.`}
           >
             <Input
               className="font-mono"
@@ -118,7 +145,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             />
           </Field>
         )}
-        {hasV6 && (
+        {hasV6 && o.mode !== "wan" && (
           <SwitchRow
             title="Allow inbound IPv6 to the LAN"
             description="Fully transparent: every LAN device with a public IPv6 address is reachable from the internet. Leave off to rely on the router's firewall."
@@ -170,7 +197,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             <li>
               <b className="text-foreground">4.</b> Test from outside, e.g.{" "}
               <code className="font-mono">curl -6 https://ifconfig.co</code> on a LAN host shows the public prefix
-              {o.mode === "full" && (
+              {o.mode !== "inbound" && (
                 <>
                   , and <code className="font-mono">curl -4 https://ifconfig.co</code> shows{" "}
                   {peer.public_ipv4_resolved || "the VPS IP"}
@@ -206,15 +233,38 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
 
           <Alert>
             <ShieldAlertIcon />
-            <AlertTitle>Doesn't touch your existing setup</AlertTitle>
-            <AlertDescription>
-              <p>
-                It adds a new interface, its own routing table and rules, and firewall rules for {o.iface} only.
-                Everything is tagged <code className="font-mono">wgdash {o.iface}</code>, and re-running the script
-                replaces its own earlier objects. Check that {networkCidr ?? "the VPN subnet"} and the public prefix
-                don't overlap subnets your other private connections already use.
-              </p>
-            </AlertDescription>
+            {o.mode === "wan" ? (
+              <>
+                <AlertTitle>What this changes on the router</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    It adds the interface {o.iface}, puts it in the {o.wan_list} list, adds two routes that send
+                    internet traffic through it, a route that keeps the tunnel itself on {o.isp_iface}, and one
+                    masquerade rule at the top of the NAT table. Your existing default route, firewall rules and other
+                    connections are not modified. Everything is tagged{" "}
+                    <code className="font-mono">wgdash {o.iface}</code>, and the undo script puts the router back on the
+                    ISP uplink.
+                  </p>
+                  <p>
+                    Rules that name {o.isp_iface} or its public address (src-nat, port forwards) do not apply to the
+                    tunnel: port forwards must match in-interface={o.iface} or the {o.wan_list} list. If the tunnel goes
+                    down, the router does not fall back to the ISP by itself.
+                  </p>
+                </AlertDescription>
+              </>
+            ) : (
+              <>
+                <AlertTitle>Doesn't touch your existing setup</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    It adds a new interface, its own routing table and rules, and firewall rules for {o.iface} only.
+                    Everything is tagged <code className="font-mono">wgdash {o.iface}</code>, and re-running the script
+                    replaces its own earlier objects. Check that {networkCidr ?? "the VPN subnet"} and the public prefix
+                    don't overlap subnets your other private connections already use.
+                  </p>
+                </AlertDescription>
+              </>
+            )}
           </Alert>
         </>
       )}

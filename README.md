@@ -110,10 +110,11 @@ Fully transparent, IPv4 and IPv6. The router peer gets:
 
 **MikroTik as the home router.** The peer's config dialog has a **MikroTik** tab that generates a RouterOS 7 script (`.rsc`). It adds a *new* WireGuard interface next to whatever the router already has:
 
-- Nothing existing is changed. It uses its own routing table and routing rules, appended after yours. Private destinations (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) stay on the main table, so existing tunnels keep their routes.
+- In test and full mode nothing existing is changed. It uses its own routing table and routing rules, appended after yours. Private destinations (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) stay on the main table, so existing tunnels keep their routes.
 - Every object is tagged `comment="wgdash <iface>"`. The script first removes its own earlier objects, so it is safe to re-run, and an **undo script** removes everything it added.
 - **Test mode** (the default): the public IPv4 and IPv6 reach your network, and replies to connections that came in through the VPS go back through it (connection marks, excluded from FastTrack). The LAN's IPv4 internet stays on your ISP.
-- **Full mode**: the LAN subnets' internet leaves through the VPS.
+- **Full mode**: the LAN subnets' internet leaves through the VPS, using wgdash's own routing table and firewall rules for the tunnel.
+- **Regular WAN mode**: the tunnel becomes the router's internet uplink. The interface joins your WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and wgdash adds none of its own. Two `/1` routes send all internet traffic through the tunnel without changing your ISP default route. You can list several ISP uplinks (a PPPoE interface, a gateway address); the tunnel moves to the next when one fails. Port forwards must match `in-interface=wg-vps` or the WAN list, not the ISP interface or its address.
 - Firewall: new connections arriving through the VPS are dropped, except port forwards (`dst-nat … in-interface=wg-vps`), an optional DMZ host, and VPN peers. Inbound IPv6 to the LAN is opt-in.
 
 Export the router's configuration first (`/export file=before-wgdash`) and start in test mode.

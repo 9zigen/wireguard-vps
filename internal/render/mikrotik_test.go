@@ -95,3 +95,78 @@ func TestMikroTikFullModeAndOptions(t *testing.T) {
 		t.Error("full mode without LAN subnets accepted")
 	}
 }
+
+// WAN mode: the tunnel is a regular uplink. The router's own firewall and NAT apply to it.
+func TestMikroTikWANMode(t *testing.T) {
+	s := newStore(t)
+	h := homeRouter(t, s)
+	if err := s.UpdateSettings(store.SettingsInput{Endpoint: ptr("vpn.example.com")}); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Snapshot()
+	h = st.Peer(h.ID)
+	script, err := MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, script,
+		// a hostname could not be resolved before the tunnel is up: the address is used
+		`endpoint-address="203.0.113.10" endpoint-port=51820`,
+		// the tunnel's own packets stay on the ISP uplink
+		`/ip route add dst-address=203.0.113.10/32 gateway=pppoe-out1 comment="wgdash wg-vps: VPS endpoint via pppoe-out1"`,
+		`/interface list member add list="WAN" interface=wg-vps comment="wgdash wg-vps"`,
+		`/ip route add dst-address=0.0.0.0/1 gateway=wg-vps`,
+		`/ip route add dst-address=128.0.0.0/1 gateway=wg-vps`,
+		`/ipv6 route add dst-address=2000::/3 gateway=wg-vps`,
+		`/ip firewall nat add chain=srcnat out-interface=wg-vps action=masquerade comment="wgdash wg-vps" place-before=[:pick [/ip firewall nat find where !dynamic] 0]`,
+		`/ipv6 address add address=2001:db8:200::1/64 interface=bridge advertise=yes`,
+	)
+	// none of the machinery of the other modes, and the ISP default route is left alone
+	for _, bad := range []string{"/routing table add", "/routing rule add", "mark-connection", "/ip firewall filter add",
+		"dst-address=0.0.0.0/0", "dst-address=::/0"} {
+		if strings.Contains(script, bad) {
+			t.Errorf("WAN mode must not contain %q", bad)
+		}
+	}
+	for _, l := range strings.Split(script, "\n") {
+		if !strings.HasPrefix(l, "#") && strings.Contains(l, "remove") && !strings.Contains(l, `comment~"^wgdash wg-vps`) {
+			t.Errorf("unscoped remove: %s", l)
+		}
+		for _, r := range l {
+			if r > 127 {
+				t.Errorf("non-ASCII in script: %s", l)
+				break
+			}
+		}
+	}
+	rm, _ := MikroTikRemoveScript(h, MikroTikOpts{Mode: "wan"})
+	contains(t, rm, `/interface list member remove [find where comment~"^wgdash wg-vps(:|\$)"]`)
+
+	// custom names, and a DMZ host
+	script, err = MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan", WANList: "internet", ISPIface: "ether1", DMZHost: "192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, script, `gateway=ether1`, `list="internet" interface=wg-vps`, `action=dst-nat to-addresses=192.168.1.10`)
+	if _, err := MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan", ISPIface: "ether1;reboot"}); err == nil {
+		t.Error("bad ISP interface name accepted")
+	}
+
+	// several uplinks: the tunnel fails over between them, in the order given
+	script, err = MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan", ISPIface: "pppoe-out1, 192.168.100.1 lte1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, script,
+		`/ip route add dst-address=203.0.113.10/32 gateway=pppoe-out1 distance=1 comment="wgdash wg-vps: VPS endpoint via pppoe-out1"`,
+		`/ip route add dst-address=203.0.113.10/32 gateway=192.168.100.1 distance=2 check-gateway=ping comment="wgdash wg-vps: VPS endpoint via 192.168.100.1"`,
+		`/ip route add dst-address=203.0.113.10/32 gateway=lte1 distance=3 comment="wgdash wg-vps: VPS endpoint via lte1"`,
+	)
+	if _, err := MikroTikScript(st, h, env0, MikroTikOpts{Mode: "wan", ISPIface: "a b c d e"}); err == nil {
+		t.Error("five uplinks accepted")
+	}
+
+	// without a known VPS address the script says what to fill in
+	script, _ = MikroTikScript(st, h, Env{WAN: "eth0"}, MikroTikOpts{Mode: "wan"})
+	contains(t, script, `replace <VPS_PUBLIC_IP>`, `/ip route add dst-address=<VPS_PUBLIC_IP>/32 gateway=pppoe-out1`)
+}
