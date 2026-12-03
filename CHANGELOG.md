@@ -3,6 +3,10 @@
 Release notes for wgdash. The dashboard shows a new version's section before you update, and the
 running version's section afterward.
 
+## v0.1.11
+
+- The peer table also sorts by name, network and address. Names sort the way people count (dev-9 before dev-10), and addresses sort numerically.
+
 ## v0.1.10
 
 - A site with many LAN subnets shows the first two in the peer list, with a small button to show the rest, so a long list no longer runs into the next column.

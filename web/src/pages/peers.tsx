@@ -109,7 +109,20 @@ function Fleet({ peers, status }: { peers: Peer[]; status?: Status }) {
   )
 }
 
-type SortKey = "status" | "transfer"
+type SortKey = "name" | "network" | "address" | "status" | "transfer"
+// text and addresses start A→Z / low→high; traffic starts with the busiest
+const DESC_FIRST: SortKey[] = ["transfer"]
+
+/** Tunnel addresses compare as numbers (10.8.0.9 before 10.8.0.10); anything else as text. */
+function addrKey(a: string) {
+  const m = a.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)/)
+  return m
+    ? m
+        .slice(1)
+        .map((x) => x.padStart(3, "0"))
+        .join(".")
+    : a
+}
 const STATUS_ORDER: Record<PeerTone, number> = { on: 0, idle: 1, new: 2, off: 3 }
 
 /** A sortable column header: click to sort, click again to reverse, a third time to clear. */
@@ -160,8 +173,8 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
   const onSort = (k: SortKey) =>
     setSort((s) =>
       s?.key !== k
-        ? { key: k, desc: k === "transfer" }
-        : s.desc === (k === "transfer")
+        ? { key: k, desc: DESC_FIRST.includes(k) }
+        : s.desc === DESC_FIRST.includes(k)
           ? { key: k, desc: !s.desc }
           : null,
     )
@@ -202,7 +215,14 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
         const d =
           sort.key === "status"
             ? STATUS_ORDER[peerState(a, status).tone] - STATUS_ORDER[peerState(b, status).tone]
-            : traffic(a) - traffic(b)
+            : sort.key === "transfer"
+              ? traffic(a) - traffic(b)
+              : sort.key === "name"
+                ? a.name.localeCompare(b.name, undefined, { numeric: true })
+                : sort.key === "network"
+                  ? (netById(a.network_id)?.name ?? "").localeCompare(netById(b.network_id)?.name ?? "") ||
+                    addrKey(a.address).localeCompare(addrKey(b.address))
+                  : addrKey(a.address).localeCompare(addrKey(b.address))
         return sort.desc ? -d : d
       })
   // selection only counts peers that are still shown
@@ -653,9 +673,21 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                           onCheckedChange={(v) => setSelected(v === true ? new Set(rows.map((p) => p.id)) : new Set())}
                         />
                       </TableHead>
-                      <TableHead className="pl-3">Peer</TableHead>
-                      <TableHead className="hidden xl:table-cell">Network</TableHead>
-                      <TableHead className="hidden xl:table-cell">Address</TableHead>
+                      <SortHead label="Peer" k="name" sort={sort} onSort={onSort} className="pl-3" />
+                      <SortHead
+                        label="Network"
+                        k="network"
+                        sort={sort}
+                        onSort={onSort}
+                        className="hidden xl:table-cell"
+                      />
+                      <SortHead
+                        label="Address"
+                        k="address"
+                        sort={sort}
+                        onSort={onSort}
+                        className="hidden xl:table-cell"
+                      />
                       <TableHead>Routing</TableHead>
                       <SortHead label="Status" k="status" sort={sort} onSort={onSort} />
                       <SortHead label="Transfer" k="transfer" sort={sort} onSort={onSort} className="text-right" />
