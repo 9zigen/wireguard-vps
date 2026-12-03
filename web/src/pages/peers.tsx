@@ -715,9 +715,15 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                               <span className={cn("font-medium", toneText[st.tone])}>{st.label}</span>
                             </div>
                             {s?.handshake ? (
-                              <div className="text-xs text-muted-foreground">
-                                {seenText(p, status)}
-                                {s.endpoint && <> · {s.endpoint}</>}
+                              // a long (IPv6) endpoint is cut short so the column stays narrow; the full
+                              // address is in the tooltip and in the peer's config dialog
+                              <div className="flex max-w-60 gap-1 text-xs text-muted-foreground">
+                                <span className="shrink-0">{seenText(p, status)}</span>
+                                {s.endpoint && (
+                                  <span className="min-w-0 truncate" title={s.endpoint}>
+                                    · {s.endpoint}
+                                  </span>
+                                )}
                               </div>
                             ) : null}
                           </TableCell>

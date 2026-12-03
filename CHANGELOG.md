@@ -3,6 +3,12 @@
 Release notes for wgdash. The dashboard shows a new version's section before you update, and the
 running version's section afterward.
 
+## v0.1.10
+
+- A site with many LAN subnets shows the first two in the peer list, with a small button to show the rest, so a long list no longer runs into the next column.
+- Long client addresses (such as IPv6 endpoints) in the peer status are shortened, with the full address on hover, so the transfer column stays in view.
+- The MikroTik export says which LAN subnets use the VPS for internet in Full mode and which keep the ISP, and remembers the script options per peer in your browser.
+
 ## v0.1.9
 
 - Easier to see. Switches, checkboxes and text fields have clearer edges on every panel, so an unchecked switch no longer looks disabled. The selected option in choices like Full / Split / Custom is a raised white segment. Panels stand out a little more from the page in light mode, and denied cells in the access matrix are visible.

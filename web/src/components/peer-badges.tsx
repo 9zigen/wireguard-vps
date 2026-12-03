@@ -1,10 +1,49 @@
+import * as React from "react"
 import { GlobeIcon, HouseIcon, ShieldOffIcon, RouteIcon, WifiOffIcon, CircleSlashIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { AppState, Peer } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
 const routingLabel = { full: "full tunnel", split: "split tunnel", custom: "custom" } as const
+
+const LAN_SHOWN = 2
+
+/**
+ * The LAN subnets behind a peer. A site can route many; the first two show, and a small button
+ * lists the rest in place (and folds them again), so one long list never spills over the
+ * neighbouring column.
+ */
+function LanBadge({ subnets, nat }: { subnets: string[]; nat: boolean }) {
+  const [all, setAll] = React.useState(false)
+  const hidden = subnets.length - LAN_SHOWN
+  const shown = all || hidden <= 0 ? subnets : subnets.slice(0, LAN_SHOWN)
+  return (
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant="outline" className={cn("max-w-full font-mono", all && "h-auto whitespace-normal")}>
+            <HouseIcon /> <span className={cn(!all && "truncate")}>{shown.join(", ")}</span>
+            <span className="shrink-0 font-sans text-muted-foreground">· {nat ? "NAT" : "routed"}</span>
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent>LAN behind this peer</TooltipContent>
+      </Tooltip>
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setAll((a) => !a)}
+          aria-expanded={all}
+          aria-label={all ? "Show fewer subnets" : `Show all ${subnets.length} subnets`}
+          className="h-5 cursor-pointer rounded-md bg-foreground/[0.07] px-1.5 text-[11px] leading-5 font-medium text-muted-foreground transition-colors outline-none hover:bg-foreground/[0.12] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {all ? "less" : `+${hidden}`}
+        </button>
+      )}
+    </span>
+  )
+}
 
 export function RoutingBadges({ peer: p }: { peer: Peer }) {
   return (
@@ -46,17 +85,7 @@ export function RoutingBadges({ peer: p }: { peer: Peer }) {
           <TooltipContent>Public prefix routed to this peer – no NAT</TooltipContent>
         </Tooltip>
       ))}
-      {p.routed_subnets.length > 0 && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge variant="outline" className="font-mono">
-              <HouseIcon /> {p.routed_subnets.join(", ")}
-              <span className="font-sans text-muted-foreground">· {p.site_nat ? "NAT" : "routed"}</span>
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent>LAN behind this peer</TooltipContent>
-        </Tooltip>
-      )}
+      {p.routed_subnets.length > 0 && <LanBadge subnets={p.routed_subnets} nat={p.site_nat} />}
     </div>
   )
 }
