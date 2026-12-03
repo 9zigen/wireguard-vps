@@ -74,7 +74,7 @@ emergency, use `git commit --no-verify`. CI still runs the same checks.
   - the pastel tones (`tint-stone`, `sky`, `mint`, `peach`, `sand`) only separate surfaces.
 - Surfaces are told apart by fill, not borders. A `Card` takes a `tone`, and neighbouring panels
   use different tones (`TONE_CYCLE`). Anything nested inside a panel sits on a lighter fill
-  (`bg-background/60`) or a faint one (`bg-foreground/[0.04]`). Never put a bordered box inside a
+  (`bg-raised`) or a faint one (`bg-sunk`; small chips use `bg-chip`). Never put a bordered box inside a
   bordered box. Form controls keep their outline so you can see where to type.
 - Forms: wrap each control in `Field`, which labels it and links its hint for screen readers.
   Long forms put rarely used settings behind `MoreToggle`. A form that can lose input asks before

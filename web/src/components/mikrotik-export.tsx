@@ -1,5 +1,17 @@
 import * as React from "react"
-import { DownloadIcon, ShieldAlertIcon, Undo2Icon } from "lucide-react"
+import {
+  Building2Icon,
+  CheckIcon,
+  ChevronDownIcon,
+  DownloadIcon,
+  FlaskConicalIcon,
+  GlobeIcon,
+  HouseIcon,
+  RouterIcon,
+  ShieldAlertIcon,
+  Undo2Icon,
+  type LucideIcon,
+} from "lucide-react"
 
 import { Field, SwitchRow } from "@/components/field"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -12,6 +24,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, type Peer } from "@/lib/api"
 import { toList } from "@/lib/format"
 import { isV6 } from "@/lib/templates"
+import { cn } from "@/lib/utils"
 
 type Mode = "inbound" | "full" | "wan" | "site"
 
@@ -21,6 +34,30 @@ const MODE_HELP: Record<Mode, string> = {
   full: "Internet from the LAN subnets you list below leaves from the VPS's public IP, using wgdash's own routing table and firewall rules for the tunnel. Subnets you don't list keep using your ISP. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes.",
   site: "Joins this router's LAN to the other sites and nothing more. Only the VPN networks go through the tunnel; the router's internet connection, NAT and firewall stay exactly as they are.",
   wan: "The tunnel becomes your internet uplink. It joins the WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and all internet traffic (the router's own included) goes through the VPS. wgdash adds no firewall rules of its own.",
+}
+
+// The four ways to set up the router, each with the one line that tells them apart.
+const MODES: { id: Mode; title: string; sub: string; icon: LucideIcon }[] = [
+  { id: "inbound", title: "Test", sub: "Inbound only, the LAN keeps its ISP", icon: FlaskConicalIcon },
+  { id: "full", title: "Full", sub: "Chosen subnets browse through the VPS", icon: GlobeIcon },
+  { id: "wan", title: "Regular WAN", sub: "All internet goes through the VPS", icon: RouterIcon },
+  { id: "site", title: "Site", sub: "LAN to LAN, internet untouched", icon: Building2Icon },
+]
+
+/** A command or file name inside running text. */
+function Cmd({ children }: { children: React.ReactNode }) {
+  return <code className="rounded bg-chip px-1 py-px font-mono text-[0.95em] text-foreground">{children}</code>
+}
+
+function Step({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <li className="flex gap-2.5">
+      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-chip text-[11px] font-medium text-foreground/70">
+        {n}
+      </span>
+      <span className="min-w-0 leading-5">{children}</span>
+    </li>
+  )
 }
 
 function download(name: string, text: string) {
@@ -44,10 +81,11 @@ function loadSaved(key: string): Record<string, unknown> {
 export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?: string }) {
   const storeKey = `wgdash-mikrotik-${peer.id}`
   const routed4 = peer.routed_subnets.filter((s) => !isV6(s))
+  // a peer without public addresses is a site: its router only needs the LAN-to-LAN part
+  const suggested: Mode = peer.public_ipv4 || peer.public_prefixes.length ? "inbound" : "site"
   const [o, setO] = React.useState(() => {
     const defaults = {
-      // a peer without public addresses is a site: its router only needs the LAN-to-LAN part
-      mode: (peer.public_ipv4 || peer.public_prefixes.length ? "inbound" : "site") as Mode,
+      mode: suggested as Mode,
       iface: "wg-vps",
       listen_port: "13232",
       lan_iface: "bridge",
@@ -79,6 +117,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
   const ispOnly = routed4.filter((s) => !viaVps.includes(s))
   const [out, setOut] = React.useState<{ script: string; removal: string } | null>(null)
   const [err, setErr] = React.useState("")
+  const [fresh, setFresh] = React.useState(0)
   const hasV6 = peer.public_prefixes.some(isV6)
 
   React.useEffect(() => {
@@ -89,7 +128,11 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
         lan_subnets: toList(o.lan_subnets),
       }).then(
         (r) => {
-          setOut(r)
+          setOut((prev) => {
+            // say so when a change rewrote the script, so it's clear the download is current
+            if (prev && prev.script !== r.script) setFresh((n) => n + 1)
+            return r
+          })
           setErr("")
         },
         (e) => setErr(e.message),
@@ -105,27 +148,36 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
       <Field label="Mode" hint={MODE_HELP[o.mode]}>
         <ToggleGroup
           type="single"
-          variant="outline"
           value={o.mode}
           onValueChange={(v) => v && set("mode", v as Mode)}
-          className="grid w-full grid-cols-2 gap-1.5 max-sm:shadow-none sm:flex sm:gap-0"
+          className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4"
         >
-          {(
-            [
-              ["inbound", "Test · inbound only"],
-              ["full", "Full · LAN internet"],
-              ["wan", "Regular WAN"],
-              ["site", "Site · LANs only"],
-            ] as const
-          ).map(([v, label]) => (
-            <ToggleGroupItem
-              key={v}
-              value={v}
-              className="max-sm:rounded-md max-sm:shadow-xs max-sm:data-[variant=outline]:border-l"
-            >
-              {label}
-            </ToggleGroupItem>
-          ))}
+          {MODES.map((m) => {
+            const on = o.mode === m.id
+            return (
+              <ToggleGroupItem
+                key={m.id}
+                value={m.id}
+                className={cn(
+                  "relative h-auto min-h-0 flex-col items-start justify-start gap-1 rounded-xl px-3 py-2.5 text-left whitespace-normal text-foreground first:rounded-xl last:rounded-xl",
+                  "bg-sunk hover:bg-chip hover:text-foreground",
+                  "data-[state=on]:bg-tint-sky data-[state=on]:shadow-none data-[state=on]:hover:bg-tint-sky dark:data-[state=on]:bg-tint-sky",
+                )}
+              >
+                <span className="flex w-full items-center gap-2">
+                  <m.icon className={cn("size-4", on ? "text-foreground" : "text-muted-foreground")} />
+                  <span className="font-semibold">{m.title}</span>
+                  {on && (
+                    <CheckIcon className="ml-auto size-4 text-foreground motion-safe:animate-in motion-safe:duration-200 motion-safe:zoom-in-50" />
+                  )}
+                </span>
+                <span className="text-xs leading-snug font-normal text-muted-foreground">{m.sub}</span>
+                {m.id === suggested && (
+                  <span className="text-[11px] font-medium text-success-text">Suggested for this peer</span>
+                )}
+              </ToggleGroupItem>
+            )
+          })}
         </ToggleGroup>
       </Field>
 
@@ -133,7 +185,7 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
         <Field label="New interface" hint="Must not exist yet.">
           <Input className="font-mono" value={o.iface} onChange={(e) => set("iface", e.target.value)} />
         </Field>
-        <Field label="Local listen port" hint="Pick one your other WireGuard interfaces don't use.">
+        <Field label="Local listen port" hint="One that your other WireGuard interfaces don't use.">
           <Input type="number" value={o.listen_port} onChange={(e) => set("listen_port", e.target.value)} />
         </Field>
         {o.mode !== "site" && (
@@ -144,23 +196,29 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
       </div>
 
       {o.mode === "site" && (
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {peer.routed_subnets.length > 0 ? (
-            <>
-              This site announces <span className="font-mono text-foreground">{peer.routed_subnets.join(", ")}</span>{" "}
-              and is{" "}
-              {peer.site_nat
-                ? "set to masquerade: devices from the other sites appear in its LAN as the router"
-                : "routed: both sides see each other's real addresses"}
-              . Change either under “LAN behind this peer” in the peer's settings.
-            </>
-          ) : (
-            <>
-              This peer has no LAN subnet in wgdash, so its devices reach the other sites as the router and cannot be
-              reached from them. To make it two-way, add the subnet under “LAN behind this peer” in the peer's settings.
-            </>
-          )}
-        </p>
+        <Alert>
+          <HouseIcon />
+          <AlertDescription>
+            <p>
+              {peer.routed_subnets.length > 0 ? (
+                <>
+                  This site announces{" "}
+                  <span className="font-mono text-foreground">{peer.routed_subnets.join(", ")}</span> and is{" "}
+                  {peer.site_nat
+                    ? "set to masquerade: devices from the other sites appear in its LAN as the router"
+                    : "routed: both sides see each other's real addresses"}
+                  . Change either under “LAN behind this peer” in the peer's settings.
+                </>
+              ) : (
+                <>
+                  This peer has no LAN subnet in wgdash, so its devices reach the other sites as the router and cannot
+                  be reached from them. To make it two-way, add the subnet under “LAN behind this peer” in the peer's
+                  settings.
+                </>
+              )}
+            </p>
+          </AlertDescription>
+        </Alert>
       )}
 
       {o.mode === "full" && (
@@ -257,7 +315,17 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
         <>
           <div className="grid gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-medium">RouterOS 7 script</span>
+              <span className="flex items-center gap-2 text-sm font-medium">
+                RouterOS 7 script
+                {fresh > 0 && (
+                  <span
+                    key={fresh}
+                    className="inline-flex items-center gap-1 text-xs font-normal text-success-text motion-safe:animate-out motion-safe:delay-[1500ms] motion-safe:duration-700 motion-safe:fill-mode-forwards motion-safe:fade-out"
+                  >
+                    <CheckIcon className="size-3.5" /> updated
+                  </span>
+                )}
+              </span>
               <div className="flex gap-2">
                 <CopyButton size="sm" variant="outline" text={out.script} />
                 <Button size="sm" onClick={() => download(file, out.script)}>
@@ -268,47 +336,46 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
             <CodeBlock text={out.script} className="max-h-72 text-[11px]" />
           </div>
 
-          <ol className="grid gap-1.5 text-xs leading-relaxed text-muted-foreground">
-            <li>
-              <b className="text-foreground">1.</b> Back up first:{" "}
-              <code className="font-mono">/export file=before-wgdash</code>.
-            </li>
-            <li>
-              <b className="text-foreground">2.</b> Upload <code className="font-mono">{file}</code> in Winbox → Files
-              and run <code className="font-mono">/import file-name={file}</code> (or paste it into a New Terminal).
-            </li>
-            <li>
-              <b className="text-foreground">3.</b> Check the handshake:{" "}
-              <code className="font-mono">/interface wireguard peers print detail where interface={o.iface}</code>, or
-              watch the status on the Peers page.
-            </li>
-            {o.mode === "site" ? (
-              <li>
-                <b className="text-foreground">4.</b> From a device in this LAN, ping a device in another site's LAN,
-                and the other way round. If one direction fails, check that site's own firewall and that the LAN subnets
-                don't overlap.
-              </li>
-            ) : (
-              <li>
-                <b className="text-foreground">4.</b> Test from outside, e.g.{" "}
-                <code className="font-mono">curl -6 https://ifconfig.co</code> on a LAN host shows the public prefix
-                {o.mode !== "inbound" && (
-                  <>
-                    , and <code className="font-mono">curl -4 https://ifconfig.co</code> shows{" "}
-                    {peer.public_ipv4_resolved || "the VPS IP"}
-                  </>
-                )}
-                .
-              </li>
-            )}
-          </ol>
+          <div className="grid gap-2">
+            <span className="text-sm font-medium">Then, on the router</span>
+            <ol className="grid gap-2 text-xs text-muted-foreground">
+              <Step n={1}>
+                Back up first: <Cmd>/export file=before-wgdash</Cmd>
+              </Step>
+              <Step n={2}>
+                Upload <Cmd>{file}</Cmd> in Winbox → Files and run <Cmd>/import file-name={file}</Cmd>, or paste it into
+                a New Terminal.
+              </Step>
+              <Step n={3}>
+                Check the handshake: <Cmd>/interface wireguard peers print detail where interface={o.iface}</Cmd>, or
+                watch the status on the Peers page.
+              </Step>
+              {o.mode === "site" ? (
+                <Step n={4}>
+                  From a device in this LAN, ping a device in another site's LAN, and the other way round. If one
+                  direction fails, check that site's own firewall and that the LAN subnets don't overlap.
+                </Step>
+              ) : (
+                <Step n={4}>
+                  Test from outside, e.g. <Cmd>curl -6 https://ifconfig.co</Cmd> on a LAN host shows the public prefix
+                  {o.mode !== "inbound" && (
+                    <>
+                      , and <Cmd>curl -4 https://ifconfig.co</Cmd> shows {peer.public_ipv4_resolved || "the VPS IP"}
+                    </>
+                  )}
+                  .
+                </Step>
+              )}
+            </ol>
+          </div>
 
-          <details className="group rounded-xl bg-foreground/[0.04]">
-            <summary className="flex cursor-pointer items-center gap-2 p-3 text-sm font-medium">
+          <details className="group rounded-xl bg-sunk">
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl p-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
               <Undo2Icon className="size-4" /> Undo script
               <span className="font-normal text-muted-foreground">removes only what this script added</span>
+              <ChevronDownIcon className="ml-auto size-4 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
-            <div className="grid gap-2 border-t p-3">
+            <div className="grid gap-2 px-3 pb-3">
               <CodeBlock text={out.removal} className="max-h-48 text-[11px]" />
               <div className="flex gap-2">
                 <CopyButton size="sm" variant="outline" text={out.removal} />

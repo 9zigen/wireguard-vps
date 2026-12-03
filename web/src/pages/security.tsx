@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { QRCodeSVG } from "qrcode.react"
 import { CheckIcon, KeyRoundIcon, LogOutIcon, SmartphoneIcon, Trash2Icon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
 import { Field, SwitchRow } from "@/components/field"
 import { usePasswordPrompt } from "@/components/password-prompt"
+import { QrCode } from "@/components/qr-code"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -119,7 +119,7 @@ function RecoveryCodesDialog({ codes, onClose }: { codes: string[] | null; onClo
             other than this device.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg bg-foreground/[0.045] p-4 font-mono text-sm">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg bg-sunk p-4 font-mono text-sm">
           {codes?.map((c) => (
             <span key={c}>{c}</span>
           ))}
@@ -254,7 +254,7 @@ function TwoFactorCard({ sec }: { sec: Security }) {
             {setup && (
               <>
                 <div className="mx-auto rounded-xl bg-white p-3">
-                  <QRCodeSVG value={setup.uri} size={200} level="M" />
+                  <QrCode value={setup.uri} />
                 </div>
                 <div className="grid justify-items-center gap-1 text-xs text-muted-foreground">
                   Can't scan? Enter this key in the app instead:
@@ -321,7 +321,7 @@ function PasskeysCard({ sec }: { sec: Security }) {
       </CardHeader>
       <CardContent className="grid gap-4">
         {sec.passkeys.length > 0 && (
-          <ul className="grid divide-y divide-foreground/[0.07] rounded-xl bg-background/60 text-sm">
+          <ul className="grid divide-y divide-foreground/[0.07] rounded-xl bg-raised text-sm">
             {sec.passkeys.map((p) => (
               <li key={p.id} className="flex items-center gap-3 px-3 py-2">
                 <div className="grid min-w-0 flex-1 gap-0.5">

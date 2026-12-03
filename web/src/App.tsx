@@ -33,10 +33,12 @@ import { ReleaseNotesProvider, UpdateBanner, UpdatePill } from "@/components/upd
 import { LoginPage } from "@/pages/login"
 import { NetworksPage } from "@/pages/networks"
 import { PeersPage } from "@/pages/peers"
-import { RoutingPage } from "@/pages/routing"
-import { HostPage } from "@/pages/host"
-import { SecurityPage } from "@/pages/security"
-import { SettingsPage } from "@/pages/settings"
+
+// Peers and Networks load with the app; the other pages load the first time they are opened.
+const RoutingPage = React.lazy(() => import("@/pages/routing").then((m) => ({ default: m.RoutingPage })))
+const SecurityPage = React.lazy(() => import("@/pages/security").then((m) => ({ default: m.SecurityPage })))
+const HostPage = React.lazy(() => import("@/pages/host").then((m) => ({ default: m.HostPage })))
+const SettingsPage = React.lazy(() => import("@/pages/settings").then((m) => ({ default: m.SettingsPage })))
 
 const TABS = [
   { id: "peers", label: "Peers", icon: UsersIcon },
@@ -225,21 +227,29 @@ export default function App() {
         <div className="min-h-svh">
           <Tabs value={tab} onValueChange={setTab} className="gap-0">
             <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
-              <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-4 px-4">
-                <div className="flex items-center gap-2 font-semibold">
+              {/* a single tab bar (no duplicate tab IDs): it wraps onto its own row below lg */}
+              <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-4 px-4">
+                <div className="flex h-14 items-center gap-2 font-semibold">
                   <div className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
                     <ShieldCheckIcon className="size-4" />
                   </div>
                   wgdash
                 </div>
-                <TabsList variant="nav" className="hidden lg:inline-flex">
+                <TabsList
+                  variant="nav"
+                  className="order-last mb-2 h-auto w-full sm:h-9 lg:order-2 lg:mb-0 lg:w-fit lg:shrink-0"
+                >
                   {TABS.map((t) => (
-                    <TabsTrigger key={t.id} value={t.id} className="px-3">
-                      <t.icon /> {t.label}
+                    <TabsTrigger
+                      key={t.id}
+                      value={t.id}
+                      className="min-w-0 flex-col gap-0.5 px-0 py-1.5 text-[11px] leading-none tracking-tight sm:flex-row sm:gap-1.5 sm:px-2 sm:py-1 sm:text-sm sm:tracking-normal lg:flex-none lg:px-3"
+                    >
+                      <t.icon /> <span className="max-w-full truncate">{t.label}</span>
                     </TabsTrigger>
                   ))}
                 </TabsList>
-                <div className="ml-auto flex items-center gap-1">
+                <div className="ml-auto flex h-14 items-center gap-1 lg:order-3">
                   <UpdatePill update={s.update} />
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -274,19 +284,6 @@ export default function App() {
                     <TooltipContent>Sign out</TooltipContent>
                   </Tooltip>
                 </div>
-              </div>
-              <div className="mx-auto w-full max-w-7xl px-4 pb-2 lg:hidden">
-                <TabsList variant="nav" className="h-auto w-full sm:h-9">
-                  {TABS.map((t) => (
-                    <TabsTrigger
-                      key={t.id}
-                      value={t.id}
-                      className="min-w-0 flex-col gap-0.5 px-0 py-1.5 text-[11px] leading-none tracking-tight sm:flex-row sm:gap-1.5 sm:px-2 sm:py-1 sm:text-sm sm:tracking-normal"
-                    >
-                      <t.icon /> <span className="max-w-full truncate">{t.label}</span>
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
               </div>
             </header>
 
@@ -359,17 +356,25 @@ export default function App() {
                 <NetworksPage state={s} />
               </TabsContent>
               <TabsContent value="routing">
-                <RoutingPage state={s} />
+                <React.Suspense fallback={null}>
+                  <RoutingPage state={s} />
+                </React.Suspense>
               </TabsContent>
               <TabsContent value="security">
-                <SecurityPage state={s} />
+                <React.Suspense fallback={null}>
+                  <SecurityPage state={s} />
+                </React.Suspense>
               </TabsContent>
               <TabsContent value="host">
-                <HostPage />
+                <React.Suspense fallback={null}>
+                  <HostPage />
+                </React.Suspense>
               </TabsContent>
               {/* stays mounted, so unsaved settings survive a look at another tab */}
               <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden">
-                <SettingsPage state={s} />
+                <React.Suspense fallback={null}>
+                  <SettingsPage state={s} />
+                </React.Suspense>
               </TabsContent>
             </main>
           </Tabs>

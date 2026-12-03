@@ -13,7 +13,7 @@ function CodeBlock({ text, className, ...props }: { text: string } & React.Compo
     <pre
       data-slot="code-block"
       className={cn(
-        "overflow-y-auto rounded-lg bg-foreground/[0.045] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap",
+        "overflow-y-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap",
         className,
       )}
       {...props}

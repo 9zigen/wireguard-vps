@@ -11,9 +11,9 @@ const badgeVariants = cva(
       variant: {
         default: "border-transparent bg-primary text-primary-foreground [a&]:hover:bg-primary/90",
         // neutral chips are fills, not outlines: they read on white dialogs and on tinted panels alike
-        secondary: "border-transparent bg-foreground/[0.07] text-foreground [a&]:hover:bg-foreground/10",
+        secondary: "border-transparent bg-chip text-foreground [a&]:hover:bg-foreground/10",
         destructive: "border-transparent bg-destructive/10 text-destructive-text dark:bg-destructive/20",
-        outline: "border-transparent bg-foreground/[0.045] text-foreground [a&]:hover:bg-foreground/[0.08]",
+        outline: "border-transparent bg-sunk text-foreground [a&]:hover:bg-chip",
         success: "border-transparent bg-success/20 text-success-text",
         warning: "border-transparent bg-warning/25 text-warning-text",
         // reachable from the internet: outlined as well as tinted, so it never reads as a status

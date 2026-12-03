@@ -14,7 +14,7 @@ import { EgressBadge } from "@/pages/networks"
 
 function Code({ children }: { children: React.ReactNode }) {
   return (
-    <pre className="overflow-x-auto rounded-lg bg-foreground/[0.045] p-3 font-mono text-xs leading-relaxed whitespace-pre">
+    <pre className="overflow-x-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre">
       {children}
     </pre>
   )
@@ -85,6 +85,7 @@ export function RoutingPage({ state }: { state: AppState }) {
                           <span className="text-muted-foreground">—</span>
                         ) : (
                           <Checkbox
+                            className="relative after:absolute after:-inset-3 after:content-['']"
                             aria-label={`Link ${a.name} and ${b.name}`}
                             checked={linked(a.id, b.id)}
                             disabled={setLinks.isPending}
@@ -120,7 +121,7 @@ export function RoutingPage({ state }: { state: AppState }) {
             return (
               <div
                 key={n.id}
-                className="flex flex-wrap items-center gap-2 rounded-xl bg-background/60 p-3 text-sm [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:[overflow-wrap:anywhere] [&_[data-slot=badge]]:whitespace-normal"
+                className="flex flex-wrap items-center gap-2 rounded-xl bg-raised p-3 text-sm [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:[overflow-wrap:anywhere] [&_[data-slot=badge]]:whitespace-normal"
               >
                 <span className="font-medium">{n.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">{n.cidr}</span>

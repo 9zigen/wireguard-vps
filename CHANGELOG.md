@@ -3,6 +3,16 @@
 Release notes for wgdash. The dashboard shows a new version's section before you update, and the
 running version's section afterward.
 
+## v0.1.12
+
+- The MikroTik export's modes are tiles that say what each one does, with the one that fits this peer marked "Suggested". The setup steps are numbered with their commands set apart, the script says when a change has updated it, and the dialog's subtitle matches the open tab.
+- Long peer names, notes and network names in the peer table are shortened, with the full text on hover, so the table no longer scrolls sideways on wide screens.
+- The peer status takes one line ("Online · 20s ago"). The client's address moved to the tooltip and the peer's config dialog, which leaves more room for names and routing.
+- With reduced motion turned on in your system, nothing slides or scales and looping animations stop, while colour changes still fade briefly.
+- Screen readers hear each switch by its title, with the explanation as its description, and the top navigation is a single set of tabs.
+- Pages other than Peers and Networks, the QR code and the MikroTik export load the first time you open them, so the dashboard starts with less to download. Libraries ship in their own files, so after an update your browser re-downloads only the dashboard's own code.
+- The checkboxes in the network links matrix and the peer table, and the button that shows all subnets, are easier to hit on touch screens.
+
 ## v0.1.11
 
 - The peer table also sorts by name, network and address. Names sort the way people count (dev-9 before dev-10), and addresses sort numerically.

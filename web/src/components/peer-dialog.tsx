@@ -1,5 +1,4 @@
 import * as React from "react"
-import { QRCodeSVG } from "qrcode.react"
 import {
   ArrowLeftIcon,
   CircleCheckIcon,
@@ -15,7 +14,7 @@ import { toast } from "sonner"
 
 import { useConfirm } from "@/components/confirm"
 import { Field, MoreToggle, SwitchRow } from "@/components/field"
-import { MikroTikExport } from "@/components/mikrotik-export"
+import { QrCode } from "@/components/qr-code"
 import { peerState, seenText, StatusDot } from "@/components/peer-status"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -41,6 +40,11 @@ import { api, type AppState, type Peer, type Routing, useApiMutation, useStatus 
 import { toList } from "@/lib/format"
 import { defaultNetworkFor, isV6, PEER_TEMPLATES, type PeerTemplate, type PeerTemplateId } from "@/lib/templates"
 import { cn } from "@/lib/utils"
+
+// the RouterOS export is only needed when the MikroTik tab opens
+const MikroTikExport = React.lazy(() =>
+  import("@/components/mikrotik-export").then((m) => ({ default: m.MikroTikExport })),
+)
 
 // ----------------------------------------------------------------------------- context
 
@@ -98,7 +102,7 @@ function Section({
   return (
     <section className={cn("grid gap-4 rounded-2xl p-4", toneClass[muted ? "stone" : tone])}>
       <div className="flex items-start gap-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-background/70 text-foreground/70">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-raised text-foreground/70">
           <Icon className="size-4" />
         </div>
         <div className="grid flex-1 gap-0.5">
@@ -136,7 +140,7 @@ function TemplatePicker({ onPick, ipv4Holder }: { onPick: (t: PeerTemplate) => v
             t.id === "custom" && "sm:col-span-2",
           )}
         >
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/80 text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-raised text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
             <t.icon className="size-4.5" />
           </div>
           <div className="grid gap-1">
@@ -692,7 +696,7 @@ function PeerDialog({
                     <Input value={f.notes} onChange={(e) => set("notes", e.target.value)} maxLength={500} />
                   </Field>
                   {peer && (
-                    <div className="grid gap-1 rounded-lg bg-background/70 p-3 text-xs">
+                    <div className="grid gap-1 rounded-lg bg-raised p-3 text-xs">
                       <div>
                         <span className="text-muted-foreground">Server AllowedIPs: </span>
                         <span className="font-mono">{peer.server_allowed_ips.join(", ")}</span>
@@ -766,7 +770,7 @@ function ConnectionLine({
       role="status"
       aria-live="polite"
       className={cn(
-        "grid gap-2 rounded-xl bg-foreground/[0.04] px-3 py-2 text-sm transition-colors duration-300",
+        "grid gap-2 rounded-xl bg-sunk px-3 py-2 text-sm transition-colors duration-300",
         // the box takes the colour of where the connection stands: green once connected, amber when stuck
         st.tone === "on" && "bg-success/20",
         stuck && waiting && status && "bg-warning/25 dark:bg-warning/20",
@@ -854,11 +858,14 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
         <DialogHeader>
           <DialogTitle>{peer.name}</DialogTitle>
           <DialogDescription>
-            {router
-              ? "Set up the router – as a RouterOS script for MikroTik, or a standard WireGuard config."
-              : peer.has_private_key
-                ? "Scan with the WireGuard app, or download the config file."
-                : "Import into the device's WireGuard client."}
+            {/* follows the open tab, so the line above the MikroTik options talks about the router */}
+            {tab === "mikrotik"
+              ? "Set up a MikroTik router: choose how it should use the tunnel, then run the RouterOS script."
+              : router
+                ? "A standard WireGuard config for the router or any other WireGuard client."
+                : peer.has_private_key
+                  ? "Scan with the WireGuard app, or download the config file."
+                  : "Import into the device's WireGuard client."}
           </DialogDescription>
         </DialogHeader>
         <ConnectionLine
@@ -899,7 +906,7 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
             {conf && peer.has_private_key && !router ? (
               <div className="grid items-start gap-4 sm:grid-cols-[auto_minmax(0,1fr)]">
                 <div className="mx-auto rounded-xl bg-white p-3">
-                  <QRCodeSVG value={conf} size={200} level="M" />
+                  <QrCode value={conf} />
                 </div>
                 <CodeBlock text={conf} className="max-h-64 sm:max-h-80" />
               </div>
@@ -922,7 +929,9 @@ function ConfigDialog({ peer, state, onClose }: { peer?: Peer; state?: AppState;
             </div>
           </TabsContent>
           <TabsContent value="mikrotik" className="pt-2">
-            <MikroTikExport peer={peer} networkCidr={state?.networks.find((n) => n.id === peer.network_id)?.cidr} />
+            <React.Suspense fallback={<p className="py-6 text-sm text-muted-foreground">Loading…</p>}>
+              <MikroTikExport peer={peer} networkCidr={state?.networks.find((n) => n.id === peer.network_id)?.cidr} />
+            </React.Suspense>
           </TabsContent>
         </Tabs>
       </DialogContent>

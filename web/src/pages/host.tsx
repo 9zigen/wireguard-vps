@@ -222,7 +222,7 @@ function HostCards({ info }: { info: HostInfo }) {
 
             {/* settings that only apply with the firewall on: a soft fill, never faded, so the
                 explanations stay readable while the controls themselves are disabled */}
-            <div className="grid gap-4 rounded-xl bg-foreground/[0.04] p-3">
+            <div className="grid gap-4 rounded-xl bg-sunk p-3">
               {!d.firewall && (
                 <p className="text-xs text-muted-foreground">Turn on the host firewall to change these.</p>
               )}

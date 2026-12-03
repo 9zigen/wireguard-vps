@@ -37,7 +37,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { api, type AppState, type MutationResult, type Peer, type Status, useApiMutation } from "@/lib/api"
-import { fmtBytes } from "@/lib/format"
+import { ago, fmtBytes } from "@/lib/format"
 import { PEER_TEMPLATES } from "@/lib/templates"
 import { cn } from "@/lib/utils"
 
@@ -544,7 +544,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                 className="w-full pl-8 sm:w-48 lg:pr-8"
               />
               {!q && (
-                <kbd className="pointer-events-none absolute top-2 right-2 hidden h-5 items-center rounded bg-foreground/[0.07] px-1.5 font-mono text-[11px] text-muted-foreground lg:inline-flex">
+                <kbd className="pointer-events-none absolute top-2 right-2 hidden h-5 items-center rounded bg-chip px-1.5 font-mono text-[11px] text-muted-foreground lg:inline-flex">
                   /
                 </kbd>
               )}
@@ -640,7 +640,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                   <div
                     role="toolbar"
                     aria-label="Selected peers"
-                    className="mx-6 mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-background/70 px-3 py-2 text-sm"
+                    className="mx-6 mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-raised px-3 py-2 text-sm"
                   >
                     <span className="mr-auto font-medium">{picked.length} selected</span>
                     <Button size="sm" variant="ghost" disabled={bulkBusy} onClick={() => void bulkEnable(true)}>
@@ -668,6 +668,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="w-10 pr-0 pl-6">
                         <Checkbox
+                          className="relative after:absolute after:-inset-3 after:content-['']"
                           aria-label="Select all shown peers"
                           checked={allPicked ? true : picked.length > 0 ? "indeterminate" : false}
                           onCheckedChange={(v) => setSelected(v === true ? new Set(rows.map((p) => p.id)) : new Set())}
@@ -709,6 +710,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                         >
                           <TableCell className="w-10 pr-0 pl-6">
                             <Checkbox
+                              className="relative after:absolute after:-inset-3 after:content-['']"
                               aria-label={`Select ${p.name}`}
                               checked={selected.has(p.id)}
                               onCheckedChange={(v) => pick(p.id, v === true)}
@@ -717,47 +719,55 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                           <TableCell className="pl-3">
                             <button
                               type="button"
-                              className="block cursor-pointer rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                              // long names are cut short (full name on hover) so the table never scrolls sideways
+                              className="block max-w-32 cursor-pointer truncate rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring xl:max-w-40"
+                              title={p.name}
                               onClick={() => dialogs.open({ peer: p })}
                             >
                               <span className="sr-only">Edit </span>
                               {p.name}
                             </button>
                             {/* below xl the Network and Address columns fold in here */}
-                            <div className="text-xs text-muted-foreground xl:hidden">
+                            <div className="max-w-40 truncate text-xs text-muted-foreground xl:hidden">
                               {n?.name} · <span className="font-mono">{p.address}</span>
                             </div>
                             {p.notes && (
-                              <div className="max-w-56 truncate text-xs text-muted-foreground">{p.notes}</div>
+                              <div
+                                className="max-w-32 truncate text-xs text-muted-foreground xl:max-w-40"
+                                title={p.notes}
+                              >
+                                {p.notes}
+                              </div>
                             )}
                           </TableCell>
                           <TableCell className="hidden xl:table-cell">
-                            {n?.name} <span className="font-mono text-xs text-muted-foreground">{n?.iface}</span>
+                            <div className="max-w-36 truncate" title={n ? `${n.name} (${n.iface})` : undefined}>
+                              {n?.name} <span className="font-mono text-xs text-muted-foreground">{n?.iface}</span>
+                            </div>
                           </TableCell>
                           <TableCell className="hidden font-mono text-xs xl:table-cell">
                             {p.address}
                             {p.address6 && <div className="text-muted-foreground">{p.address6}</div>}
                           </TableCell>
-                          <TableCell className="max-w-96 whitespace-normal">
+                          <TableCell className="max-w-80 whitespace-normal">
                             <RoutingBadges peer={p} />
                           </TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-2">
+                            {/* one line: state and how long ago; the client's address is in the tooltip,
+                                for screen readers, and in the peer's config dialog */}
+                            <div
+                              className="flex items-center gap-2 whitespace-nowrap"
+                              title={s?.endpoint ? `${seenText(p, status)} from ${s.endpoint}` : undefined}
+                            >
                               <StatusDot tone={st.tone} />
                               <span className={cn("font-medium", toneText[st.tone])}>{st.label}</span>
+                              {s?.handshake && status ? (
+                                <span className="text-xs text-muted-foreground">
+                                  {ago(s.handshake, status.now)}
+                                  {s.endpoint && <span className="sr-only"> from {s.endpoint}</span>}
+                                </span>
+                              ) : null}
                             </div>
-                            {s?.handshake ? (
-                              // a long (IPv6) endpoint is cut short so the column stays narrow; the full
-                              // address is in the tooltip and in the peer's config dialog
-                              <div className="flex max-w-60 gap-1 text-xs text-muted-foreground">
-                                <span className="shrink-0">{seenText(p, status)}</span>
-                                {s.endpoint && (
-                                  <span className="min-w-0 truncate" title={s.endpoint}>
-                                    · {s.endpoint}
-                                  </span>
-                                )}
-                              </div>
-                            ) : null}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs tabular-nums">
                             {/* always two lines tall, so a row doesn't change height as traffic starts and stops */}

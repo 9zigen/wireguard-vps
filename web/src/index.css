@@ -38,6 +38,12 @@
   --color-tint-mint: var(--tint-mint);
   --color-tint-peach: var(--tint-peach);
   --color-tint-sand: var(--tint-sand);
+  /* nested surfaces: tints of the page and text colours, so they read on white dialogs, pastel
+     panels and in both themes alike */
+  --color-sunk: color-mix(in oklab, var(--foreground) 4.5%, transparent);
+  --color-chip: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --color-chip-strong: color-mix(in oklab, var(--foreground) 12%, transparent);
+  --color-raised: color-mix(in oklab, var(--background) 70%, transparent);
   --color-nav: var(--nav);
   --color-nav-soft: var(--nav-soft);
   --color-nav-foreground: var(--nav-foreground);
@@ -188,11 +194,16 @@
     html {
       scroll-behavior: auto;
     }
+    /* Nothing moves: entrances, slides and scaling jump to their end state, and looping
+       animations (the online pulse, spinners) play once and stop instead of flickering. Colour
+       and opacity still change with a short fade, so state changes stay visible. */
     *,
     *::before,
     *::after {
       animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-property: color, background-color, border-color, outline-color, opacity, box-shadow !important;
+      transition-duration: 120ms !important;
     }
   }
 }

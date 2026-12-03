@@ -20,7 +20,7 @@ function inline(text: string, key: string): React.ReactNode[] {
       )
     else if (m[2] !== undefined)
       out.push(
-        <code key={k} className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-[0.85em] text-foreground">
+        <code key={k} className="rounded bg-chip px-1 py-0.5 font-mono text-[0.85em] text-foreground">
           {m[2]}
         </code>,
       )

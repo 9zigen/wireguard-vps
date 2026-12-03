@@ -43,9 +43,7 @@ function write(key: string, value: string) {
 function CommandLine() {
   return (
     <span className="inline-flex items-center gap-1 align-middle">
-      <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs text-foreground">
-        {UPDATE_COMMAND}
-      </code>
+      <code className="rounded bg-chip px-1.5 py-0.5 font-mono text-xs text-foreground">{UPDATE_COMMAND}</code>
       <CopyButton variant="ghost" size="icon-sm" aria-label="Copy the update command" text={UPDATE_COMMAND} />
     </span>
   )
@@ -89,7 +87,7 @@ function ReleaseNotesDialog({
           <p className="text-sm text-muted-foreground">No release notes were published for this version.</p>
         )}
         {latest && (
-          <p className="rounded-xl bg-foreground/[0.04] p-3 text-sm leading-relaxed">
+          <p className="rounded-xl bg-sunk p-3 text-sm leading-relaxed">
             To update, run <CommandLine /> on the VPS. It verifies the download, replaces the binary and restarts the
             service; peers stay connected and your configuration is kept.
           </p>

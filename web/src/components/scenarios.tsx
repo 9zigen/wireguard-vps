@@ -49,7 +49,7 @@ function Scenario({
         <ol className="grid gap-2 text-sm">
           {steps.map((s, i) => (
             <li key={i} className="flex gap-2.5">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background/70 text-xs font-medium text-foreground/70">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-raised text-xs font-medium text-foreground/70">
                 {i + 1}
               </span>
               <span className="leading-5 text-muted-foreground">{s}</span>

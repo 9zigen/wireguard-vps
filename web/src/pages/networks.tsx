@@ -380,7 +380,7 @@ function NetworkDialog({
                   toneClass[TONE_CYCLE[i % TONE_CYCLE.length]],
                 )}
               >
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/80 text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-raised text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
                   <t.icon className="size-4.5" />
                 </div>
                 <div className="grid gap-1">

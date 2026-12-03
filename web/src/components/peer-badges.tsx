@@ -36,7 +36,7 @@ function LanBadge({ subnets, nat }: { subnets: string[]; nat: boolean }) {
           onClick={() => setAll((a) => !a)}
           aria-expanded={all}
           aria-label={all ? "Show fewer subnets" : `Show all ${subnets.length} subnets`}
-          className="h-5 cursor-pointer rounded-md bg-foreground/[0.07] px-1.5 text-[11px] leading-5 font-medium text-muted-foreground transition-colors outline-none hover:bg-foreground/[0.12] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative h-5 cursor-pointer rounded-md bg-chip px-1.5 text-[11px] leading-5 font-medium text-muted-foreground transition-colors outline-none after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[''] hover:bg-chip-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {all ? "less" : `+${hidden}`}
         </button>

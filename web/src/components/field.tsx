@@ -55,6 +55,11 @@ export function Field({
   )
 }
 
+// The switch inside a SwitchRow is named by the row's title and described by its text, so a
+// screen reader says "Host firewall, switch, off" and then the explanation, not one long name.
+const SwitchRowContext = React.createContext<{ "aria-labelledby": string; "aria-describedby"?: string } | null>(null)
+export const useSwitchRow = () => React.useContext(SwitchRowContext) ?? {}
+
 export function SwitchRow({
   title,
   description,
@@ -64,13 +69,24 @@ export function SwitchRow({
   description?: React.ReactNode
   children: React.ReactNode
 }) {
+  const id = React.useId()
+  const ids = React.useMemo(
+    () => ({ "aria-labelledby": `${id}-title`, "aria-describedby": description ? `${id}-desc` : undefined }),
+    [id, description],
+  )
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl bg-foreground/[0.04] p-3 transition-colors hover:bg-foreground/[0.06]">
+    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl bg-sunk p-3 transition-colors hover:bg-chip">
       <div className="grid gap-1">
-        <span className="text-sm font-medium">{title}</span>
-        {description && <span className="text-xs leading-relaxed text-muted-foreground">{description}</span>}
+        <span id={ids["aria-labelledby"]} className="text-sm font-medium">
+          {title}
+        </span>
+        {description && (
+          <span id={ids["aria-describedby"]} className="text-xs leading-relaxed text-muted-foreground">
+            {description}
+          </span>
+        )}
       </div>
-      {children}
+      <SwitchRowContext.Provider value={ids}>{children}</SwitchRowContext.Provider>
     </label>
   )
 }
@@ -97,7 +113,7 @@ export function MoreToggle({
       onClick={onToggle}
       aria-expanded={open}
       aria-controls={controls}
-      className="flex items-center gap-3 rounded-2xl bg-foreground/[0.04] p-4 text-left transition-colors outline-none hover:bg-foreground/[0.07] focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex items-center gap-3 rounded-2xl bg-sunk p-4 text-left transition-colors outline-none hover:bg-chip focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="grid flex-1 gap-0.5">
         <span className="text-sm font-semibold">{open ? "Fewer options" : "More options"}</span>
