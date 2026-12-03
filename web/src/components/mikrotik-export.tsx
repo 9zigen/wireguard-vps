@@ -18,7 +18,7 @@ type Mode = "inbound" | "full" | "wan" | "site"
 const MODE_HELP: Record<Mode, string> = {
   inbound:
     "Safe first test: the public IPv4 and IPv6 prefix reach your network and replies return through the VPS, but your LAN keeps browsing via your ISP over IPv4. Only IPv6 from the new public prefix uses the VPS. Nothing existing is changed.",
-  full: "All LAN internet leaves from the VPS's public IP, using wgdash's own routing table and firewall rules for the tunnel. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes.",
+  full: "Internet from the LAN subnets you list below leaves from the VPS's public IP, using wgdash's own routing table and firewall rules for the tunnel. Subnets you don't list keep using your ISP. Private destinations (other tunnels, 10/8, 172.16/12, 192.168/16, 100.64/10, ULA) still use your existing routes.",
   site: "Joins this router's LAN to the other sites and nothing more. Only the VPN networks go through the tunnel; the router's internet connection, NAT and firewall stay exactly as they are.",
   wan: "The tunnel becomes your internet uplink. It joins the WAN interface list, so the firewall, NAT and port-forward rules you already have apply to it, and all internet traffic (the router's own included) goes through the VPS. wgdash adds no firewall rules of its own.",
 }
@@ -30,21 +30,53 @@ function download(name: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+// The script options are remembered per peer in this browser, so coming back to regenerate the
+// script starts from what was used last time instead of the defaults.
+function loadSaved(key: string): Record<string, unknown> {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "{}")
+    return v && typeof v === "object" ? v : {}
+  } catch {
+    return {}
+  }
+}
+
 export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?: string }) {
-  const [o, setO] = React.useState({
-    // a peer without public addresses is a site: its router only needs the LAN-to-LAN part
-    mode: (peer.public_ipv4 || peer.public_prefixes.length ? "inbound" : "site") as Mode,
-    iface: "wg-vps",
-    listen_port: "13232",
-    lan_iface: "bridge",
-    lan_subnets: peer.routed_subnets.filter((s) => !isV6(s)).join(", "),
-    ipv6_inbound: false,
-    dmz_host: "",
-    wan_list: "WAN",
-    isp_iface: "pppoe-out1",
-    keep_isp_inbound: false,
+  const storeKey = `wgdash-mikrotik-${peer.id}`
+  const routed4 = peer.routed_subnets.filter((s) => !isV6(s))
+  const [o, setO] = React.useState(() => {
+    const defaults = {
+      // a peer without public addresses is a site: its router only needs the LAN-to-LAN part
+      mode: (peer.public_ipv4 || peer.public_prefixes.length ? "inbound" : "site") as Mode,
+      iface: "wg-vps",
+      listen_port: "13232",
+      lan_iface: "bridge",
+      lan_subnets: routed4.join(", "),
+      ipv6_inbound: false,
+      dmz_host: "",
+      wan_list: "WAN",
+      isp_iface: "pppoe-out1",
+      keep_isp_inbound: false,
+    }
+    const saved = loadSaved(storeKey)
+    const out: Record<string, unknown> = { ...defaults }
+    for (const [k, d] of Object.entries(defaults)) {
+      if (typeof saved[k] === typeof d) out[k] = saved[k]
+    }
+    if (!((out.mode as string) in MODE_HELP)) out.mode = defaults.mode
+    return out as typeof defaults
   })
   const set = <K extends keyof typeof o>(k: K, v: (typeof o)[K]) => setO((x) => ({ ...x, [k]: v }))
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(storeKey, JSON.stringify(o))
+    } catch {
+      // private mode or a full store: the options just aren't remembered
+    }
+  }, [o, storeKey])
+  // subnets the VPN can reach behind this router that keep their internet on the ISP
+  const viaVps = toList(o.lan_subnets)
+  const ispOnly = routed4.filter((s) => !viaVps.includes(s))
   const [out, setOut] = React.useState<{ script: string; removal: string } | null>(null)
   const [err, setErr] = React.useState("")
   const hasV6 = peer.public_prefixes.some(isV6)
@@ -132,7 +164,23 @@ export function MikroTikExport({ peer, networkCidr }: { peer: Peer; networkCidr?
       )}
 
       {o.mode === "full" && (
-        <Field label="LAN IPv4 subnets" hint="Sources whose internet traffic moves to the VPS.">
+        <Field
+          label="Subnets that use the VPS for internet"
+          hint={
+            <>
+              Only devices in these IPv4 subnets browse through the VPS; every other subnet on the router keeps using
+              your ISP. This is separate from “LAN behind this peer” in the peer's settings, which decides what VPN
+              devices can reach.
+              {ispOnly.length > 0 && (
+                <>
+                  {" "}
+                  Reachable from the VPN, internet stays on the ISP:{" "}
+                  <span className="font-mono text-foreground">{ispOnly.join(", ")}</span>.
+                </>
+              )}
+            </>
+          }
+        >
           <Input
             className="font-mono"
             value={o.lan_subnets}

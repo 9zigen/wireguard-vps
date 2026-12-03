@@ -227,7 +227,7 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 	case MikroTikSite:
 		modeText = "site - joins this LAN to the other sites; the router's internet connection is not touched"
 	case MikroTikFull:
-		modeText = "full - all LAN internet leaves through the VPS"
+		modeText = "full - internet from the listed LAN subnets leaves through the VPS"
 	case MikroTikWAN:
 		modeText = "regular WAN - the tunnel replaces the ISP uplink as the internet connection; your own firewall applies"
 	}
@@ -324,7 +324,7 @@ func MikroTikScript(st *store.State, p *store.Peer, env Env, o MikroTikOpts) (st
 		w("/routing rule add src-address=%s action=lookup table=%s %s", pp, wg, c("public prefix"))
 	}
 	if o.Mode == MikroTikFull {
-		w("# full mode: the LAN's internet leaves through the VPS")
+		w("# full mode: internet from these LAN subnets leaves through the VPS; other subnets keep the ISP")
 		for _, s := range o.LANSubnets {
 			w("/routing rule add src-address=%s action=lookup table=%s %s", s, wg, c("LAN"))
 		}
